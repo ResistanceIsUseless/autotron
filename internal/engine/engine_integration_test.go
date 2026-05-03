@@ -48,7 +48,7 @@ func TestEngineIntegration_SeedDispatchAndConverge(t *testing.T) {
 	}
 
 	logger := slog.New(slog.NewTextHandler(ioDiscard{}, &slog.HandlerOptions{Level: slog.LevelError}))
-	eng := NewEngine(client, cfg, enrichers, logger)
+	eng := NewEngine(client, cfg, enrichers, logger, nil)
 
 	if err := eng.Run(ctx, []string{domain}); err != nil {
 		t.Fatalf("engine run failed: %v", err)
@@ -110,7 +110,7 @@ func TestEngineIntegration_TransientRunErrorKeepsNodePending(t *testing.T) {
 	}
 
 	logger := slog.New(slog.NewTextHandler(ioDiscard{}, &slog.HandlerOptions{Level: slog.LevelError}))
-	eng := NewEngine(client, cfg, enrichers, logger)
+	eng := NewEngine(client, cfg, enrichers, logger, nil)
 	if err := eng.Run(ctx, []string{domain}); err != nil {
 		t.Fatalf("engine run failed: %v", err)
 	}
@@ -166,7 +166,7 @@ func TestEngineIntegration_FatalRunErrorMarksNodeEnriched(t *testing.T) {
 	}
 
 	logger := slog.New(slog.NewTextHandler(ioDiscard{}, &slog.HandlerOptions{Level: slog.LevelError}))
-	eng := NewEngine(client, cfg, enrichers, logger)
+	eng := NewEngine(client, cfg, enrichers, logger, nil)
 	if err := eng.Run(ctx, []string{domain}); err != nil {
 		t.Fatalf("engine run failed: %v", err)
 	}

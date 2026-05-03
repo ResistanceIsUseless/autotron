@@ -36,6 +36,7 @@ type ScopeConfig struct {
 	CIDRs    []string `yaml:"cidrs"`          // CIDR ranges (e.g. "10.0.0.0/8")
 	ASNs     []int    `yaml:"asns"`           // ASN numbers
 	IPDirect bool     `yaml:"ip_direct_http"` // allow HTTP on bare IPs (default false)
+	File     string   `yaml:"file"`           // optional canonical scope YAML (zoidberg/pkg/scope format)
 
 	// Parsed at load time for fast lookup.
 	parsedCIDRs []*net.IPNet
@@ -54,6 +55,7 @@ type ScanConfig struct {
 	ResolversFile string `yaml:"resolvers_file"`
 	OutputDir     string `yaml:"output_dir"`
 	JSReconBase   string `yaml:"jsrecon_base"`
+	AuditDir      string `yaml:"audit_dir"` // optional dir for hash-chained audit JSONL
 }
 
 // EnricherDef is a single tool invocation definition from enrichers.yaml.

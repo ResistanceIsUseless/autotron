@@ -1,0 +1,26 @@
+# recon-basic — passive reconnaissance chain.
+# Discovers subdomains, resolves DNS, and probes HTTP services.
+# All tools are passive (no active scanning required).
+
+name: recon-basic
+description: "Passive recon: subdomain discovery → DNS resolution → HTTP probing"
+scope_required: true
+active_required: false
+
+steps:
+  - id: subfinder
+    tool: subfinder
+    args: ["-d", "{{target}}", "-silent"]
+    timeout: "120s"
+
+  - id: dnsx
+    tool: dnsx
+    args: ["-silent", "-resp"]
+    input_from: subfinder
+    timeout: "120s"
+
+  - id: httpx
+    tool: httpx
+    args: ["-silent", "-status-code", "-title", "-tech-detect"]
+    input_from: subfinder
+    timeout: "180s"

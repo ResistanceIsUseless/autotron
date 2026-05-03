@@ -13,6 +13,7 @@ import (
 	"github.com/resistanceisuseless/autotron/internal/graph"
 	"github.com/resistanceisuseless/autotron/internal/parsers"
 	"github.com/resistanceisuseless/autotron/internal/runner"
+	"github.com/ResistanceIsUseless/zoidberg/pkg/audit"
 )
 
 // Engine is the core dispatcher. It queries Neo4j for pending nodes, dispatches
@@ -27,17 +28,20 @@ type Engine struct {
 	enrichers   []config.EnricherDef
 	cfg         *config.Config
 	logger      *slog.Logger
+	auditLog    *audit.Logger // optional hash-chained audit logger
 
 	// Per-enricher semaphores keyed by enricher name.
 	semaphores map[string]chan struct{}
 }
 
 // NewEngine creates a new engine from the loaded configuration.
+// The auditLog parameter is optional — pass nil to disable audit logging.
 func NewEngine(
 	graphClient *graph.Client,
 	cfg *config.Config,
 	enrichers []config.EnricherDef,
 	logger *slog.Logger,
+	auditLog *audit.Logger,
 ) *Engine {
 	// Build per-enricher semaphores.
 	sems := make(map[string]chan struct{}, len(enrichers))
@@ -57,6 +61,7 @@ func NewEngine(
 		enrichers:   enrichers,
 		cfg:         cfg,
 		logger:      logger.With("component", "engine"),
+		auditLog:    auditLog,
 		semaphores:  sems,
 	}
 }
@@ -375,13 +380,31 @@ func (e *Engine) dispatchJobWithProduced(ctx context.Context, enricher config.En
 		return produced, fmt.Errorf("mark enriched: %w", err)
 	}
 
+	duration := time.Since(start)
 	log.Info("job complete",
 		"nodes", len(parseResult.Nodes),
 		"edges", len(parseResult.Edges),
 		"findings", len(parseResult.Findings),
-		"duration", time.Since(start),
+		"duration", duration,
 		"outcome", jobOutcomeSuccess,
 	)
+
+	// Best-effort audit logging.
+	if e.auditLog != nil {
+		exitCode := 0
+		_ = e.auditLog.Append(ctx, audit.Event{
+			Timestamp:  time.Now().UTC(),
+			Actor:      "autotron",
+			EventType:  "chain_step",
+			Tool:       enricher.Name,
+			Target:     node.PrimaryKey,
+			ArgsHash:   audit.HashArgs(expandedArgs),
+			Worker:     "local",
+			ExitCode:   &exitCode,
+			DurationMs: duration.Milliseconds(),
+		})
+	}
+
 	return produced, nil
 }
 

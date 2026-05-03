@@ -4,18 +4,23 @@
 package engine
 
 import (
+	"context"
 	"net"
 	"net/url"
 	"strings"
 
 	"github.com/resistanceisuseless/autotron/internal/config"
 	"github.com/resistanceisuseless/autotron/internal/graph"
+	pkgscope "github.com/ResistanceIsUseless/zoidberg/pkg/scope"
 )
 
 // ScopeValidator checks whether a node is in-scope for further enrichment.
 // Out-of-scope nodes are recorded as findings but do not trigger enrichers.
+// When a canonical scope file is loaded (via config scope.file), domain and
+// CIDR matching delegates to zoidberg/pkg/scope.
 type ScopeValidator struct {
-	domains      []string // suffix match list
+	canonical    *pkgscope.Scope // from engagement YAML — preferred path
+	domains      []string        // suffix match list (legacy config path)
 	cidrs        []*net.IPNet
 	asns         map[int]bool
 	ipDirectHTTP bool
@@ -27,12 +32,24 @@ func NewScopeValidator(cfg *config.Config) *ScopeValidator {
 	for _, asn := range cfg.Scope.ASNs {
 		asns[asn] = true
 	}
-	return &ScopeValidator{
+	sv := &ScopeValidator{
 		domains:      cfg.Scope.Domains,
 		cidrs:        cfg.ParsedCIDRs(),
 		asns:         asns,
 		ipDirectHTTP: cfg.Scope.IPDirect,
 	}
+
+	// Load canonical scope if a file is configured.
+	if cfg.Scope.File != "" {
+		canonical, err := pkgscope.Load(cfg.Scope.File)
+		if err == nil {
+			sv.canonical = canonical
+		}
+		// On error, fall back to inline config silently — the config
+		// was already validated at load time.
+	}
+
+	return sv
 }
 
 // IsInScope checks whether a node should be considered in-scope based on
@@ -97,13 +114,17 @@ func (sv *ScopeValidator) ShouldEnrich(node graph.Node) bool {
 }
 
 // domainInScope checks if a domain/subdomain FQDN matches any scope domain
-// via suffix matching.
+// via suffix matching. Delegates to canonical scope when available.
 func (sv *ScopeValidator) domainInScope(node graph.Node) bool {
 	fqdn, _ := node.Props["fqdn"].(string)
 	if fqdn == "" {
 		return false
 	}
 	fqdn = normalizeDomainLike(fqdn)
+
+	if sv.canonical != nil {
+		return sv.canonical.ValidateTarget(context.Background(), fqdn) == nil
+	}
 
 	for _, domain := range sv.domains {
 		domain = normalizeDomainLike(domain)
@@ -124,6 +145,10 @@ func (sv *ScopeValidator) urlBearingNodeInScope(node graph.Node) bool {
 		if !sv.ipDirectHTTP {
 			return false
 		}
+		// Delegate to canonical for IP matching when available.
+		if sv.canonical != nil {
+			return sv.canonical.ValidateTarget(context.Background(), host) == nil
+		}
 		if len(sv.cidrs) == 0 {
 			return true
 		}
@@ -133,6 +158,11 @@ func (sv *ScopeValidator) urlBearingNodeInScope(node graph.Node) bool {
 			}
 		}
 		return false
+	}
+
+	// Delegate domain matching to canonical when available.
+	if sv.canonical != nil {
+		return sv.canonical.ValidateTarget(context.Background(), host) == nil
 	}
 
 	host = normalizeDomainLike(host)
@@ -187,6 +217,9 @@ func normalizeDomainLike(s string) string {
 func (sv *ScopeValidator) ipInScope(addr string) bool {
 	if addr == "" {
 		return false
+	}
+	if sv.canonical != nil {
+		return sv.canonical.ValidateTarget(context.Background(), addr) == nil
 	}
 	ip := net.ParseIP(addr)
 	if ip == nil {

@@ -22,6 +22,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/ResistanceIsUseless/zoidberg/pkg/audit"
 	"github.com/resistanceisuseless/autotron/internal/config"
 	"github.com/resistanceisuseless/autotron/internal/engine"
 	"github.com/resistanceisuseless/autotron/internal/graph"
@@ -435,8 +436,20 @@ func scanCmd() *cobra.Command {
 				return fmt.Errorf("init schema: %w", err)
 			}
 
+			// Initialize audit logger if configured.
+			var auditLog *audit.Logger
+			if dir := strings.TrimSpace(cfg.Scan.AuditDir); dir != "" {
+				al, err := audit.NewLogger(dir)
+				if err != nil {
+					logger.Warn("failed to initialize audit logger", "dir", dir, "error", err)
+				} else {
+					auditLog = al
+					defer al.Close()
+				}
+			}
+
 			// Run the engine.
-			eng := engine.NewEngine(graphClient, cfg, enabled, logger)
+			eng := engine.NewEngine(graphClient, cfg, enabled, logger, auditLog)
 			return eng.Run(ctx, domains)
 		},
 	}
