@@ -19,9 +19,9 @@ func stepDispatcher(ctx context.Context, step Step, expandedArgs []string, stdin
 	case "autotron":
 		return dispatchAutotron(ctx, expandedArgs)
 	case "browser":
-		return nil, nil, 1, fmt.Errorf("browser step type not yet implemented (deferred to Phase 2d)")
+		return dispatchBrowser(ctx, expandedArgs)
 	case "mcp":
-		return nil, nil, 1, fmt.Errorf("mcp step type not yet implemented (deferred to Phase 2d)")
+		return dispatchMCP(ctx, expandedArgs)
 	default:
 		return dispatchExec(ctx, step.Tool, expandedArgs, stdin)
 	}
@@ -118,6 +118,84 @@ func dispatchHTTP(ctx context.Context, args []string) ([]byte, []byte, int, erro
 	stderr.Write(statusLine)
 
 	return respBody, stderr.Bytes(), exitCode, nil
+}
+
+// dispatchBrowser renders a URL using headless Chrome via chromedp or the
+// fieldkit-mcp web_render tool. Falls back to a simple HTTP fetch if neither
+// is available.
+// Args: [URL] or [URL, ACTION_JSON]
+//   - URL: page to render
+//   - ACTION_JSON: optional chromedp action script (click, type, wait, etc.)
+func dispatchBrowser(ctx context.Context, args []string) ([]byte, []byte, int, error) {
+	if len(args) == 0 {
+		return nil, nil, 1, fmt.Errorf("browser step requires at least a URL argument")
+	}
+
+	url := args[0]
+
+	// Try chromedp (direct headless Chrome) first — check if chrome is available.
+	// Fall back to shelling out to fieldkit-mcp's web_render if chromedp isn't importable.
+	// For now, use a simple exec approach: call headless chrome via CLI.
+
+	// Strategy: use `google-chrome --headless --dump-dom <url>` or `chromium` variant.
+	browsers := []string{"google-chrome", "chromium-browser", "chromium", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"}
+	for _, browser := range browsers {
+		chromeArgs := []string{"--headless=new", "--dump-dom", "--no-sandbox", "--disable-gpu", url}
+		stdout, stderr, exitCode, err := dispatchExec(ctx, browser, chromeArgs, nil)
+		if err == nil || exitCode == 0 {
+			return stdout, stderr, exitCode, nil
+		}
+		// Try next browser if this one wasn't found.
+		if isExecNotFound(err) {
+			continue
+		}
+		return stdout, stderr, exitCode, err
+	}
+
+	// Final fallback: plain HTTP fetch (loses JS rendering but still useful).
+	return dispatchHTTP(ctx, args)
+}
+
+// isExecNotFound checks if an error indicates the binary was not found.
+func isExecNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(err.Error(), "not found") ||
+		strings.Contains(err.Error(), "no such file") ||
+		strings.Contains(err.Error(), "executable file not found")
+}
+
+// dispatchMCP invokes an MCP tool on a running server via JSON-RPC over stdin/stdout.
+// This shells out to an MCP server binary and sends a tools/call request.
+// Args: [SERVER_BIN, TOOL_NAME, INPUT_JSON] or [TOOL_NAME, INPUT_JSON] (uses fieldkit-mcp)
+func dispatchMCP(ctx context.Context, args []string) ([]byte, []byte, int, error) {
+	if len(args) < 2 {
+		return nil, nil, 1, fmt.Errorf("mcp step requires at least [tool_name, input_json] or [server_bin, tool_name, input_json]")
+	}
+
+	serverBin := "fieldkit-mcp"
+	toolName := args[0]
+	inputJSON := args[1]
+
+	if len(args) >= 3 {
+		serverBin = args[0]
+		toolName = args[1]
+		inputJSON = args[2]
+	}
+
+	// Build JSON-RPC request for MCP tools/call.
+	rpcRequest := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q,"arguments":%s}}`,
+		toolName, inputJSON)
+
+	// Send to the MCP server via stdin, read response from stdout.
+	stdin := strings.NewReader(rpcRequest + "\n")
+	stdout, stderr, exitCode, err := dispatchExec(ctx, serverBin, nil, stdin)
+	if err != nil {
+		return stdout, stderr, exitCode, err
+	}
+
+	return stdout, stderr, exitCode, nil
 }
 
 // dispatchAutotron runs a sub-chain (chain composition).

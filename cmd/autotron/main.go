@@ -31,6 +31,7 @@ var (
 	logLevel     string
 	outputFormat string
 	inputFlags   []string
+	autoApprove  bool
 	version      = "dev"
 )
 
@@ -71,6 +72,13 @@ func runCmd() *cobra.Command {
 			}
 
 			runner := &autotron.Runner{Logger: logger}
+
+			// Wire approval function.
+			if autoApprove {
+				runner.ApprovalFn = autotron.AutoApproveAll()
+			} else {
+				runner.ApprovalFn = autotron.DefaultInteractiveApproval()
+			}
 
 			// Load scope if provided.
 			if scopeFile != "" {
@@ -165,6 +173,7 @@ func runCmd() *cobra.Command {
 	cmd.Flags().StringVar(&auditDir, "audit-dir", "", "directory for audit JSONL (default ~/.autotron/audit)")
 	cmd.Flags().StringVar(&outputFormat, "output-format", "jsonl", "output format: jsonl, markdown, html")
 	cmd.Flags().StringArrayVar(&inputFlags, "input", nil, "named input as key=value (repeatable)")
+	cmd.Flags().BoolVar(&autoApprove, "yes", false, "auto-approve all approval gates")
 	_ = cmd.MarkFlagRequired("target")
 	return cmd
 }

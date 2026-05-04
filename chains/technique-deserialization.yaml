@@ -1,0 +1,66 @@
+name: technique-deserialization
+description: Test for insecure deserialization via common Java/PHP/Python gadget payloads.
+scope_required: true
+active_required: true
+inputs:
+  url: "Target endpoint URL"
+  param: "Parameter or header to inject payload"
+  method: "HTTP method (default POST)"
+  callback: "OOB callback URL for blind detection"
+
+steps:
+  - id: baseline
+    tool: http
+    args:
+      - "{{ if .Inputs.method }}{{ .Inputs.method }}{{ else }}POST{{ end }}"
+      - "{{ .Inputs.url }}"
+      - "normal_data"
+      - "Content-Type: application/x-www-form-urlencoded"
+    timeout: 30s
+    capture:
+      baseline_status: "HTTP (\\d+)"
+
+  - id: java-ysoserial-dns
+    tool: http
+    args:
+      - "{{ if .Inputs.method }}{{ .Inputs.method }}{{ else }}POST{{ end }}"
+      - "{{ .Inputs.url }}"
+      - "{{ .Inputs.param }}=rO0ABXNyABFqYXZhLnV0aWwuSGFzaE1hcA=="
+      - "Content-Type: application/x-www-form-urlencoded"
+    timeout: 30s
+    capture:
+      java_status: "HTTP (\\d+)"
+      java_error: "(ClassNotFoundException|InvalidClassException|deserialization|SerialVersionUID)"
+
+  - id: php-serialize
+    tool: http
+    args:
+      - "{{ if .Inputs.method }}{{ .Inputs.method }}{{ else }}POST{{ end }}"
+      - "{{ .Inputs.url }}"
+      - '{{ .Inputs.param }}=O:8:"stdClass":0:{}'
+      - "Content-Type: application/x-www-form-urlencoded"
+    timeout: 30s
+    capture:
+      php_status: "HTTP (\\d+)"
+      php_error: "(unserialize|__wakeup|__destruct)"
+
+  - id: python-pickle
+    tool: http
+    args:
+      - "{{ if .Inputs.method }}{{ .Inputs.method }}{{ else }}POST{{ end }}"
+      - "{{ .Inputs.url }}"
+      - "{{ .Inputs.param }}=gASVDAAAAAAAAACMCGJ1aWx0aW5zlIwFcHJpbnSUk5SMBXRlc3SUhZRSlC4="
+      - "Content-Type: application/x-www-form-urlencoded"
+    timeout: 30s
+    capture:
+      python_status: "HTTP (\\d+)"
+      python_error: "(pickle|unpickle|__reduce__|ModuleNotFoundError)"
+
+  - id: time-canary
+    tool: http
+    args:
+      - "{{ if .Inputs.method }}{{ .Inputs.method }}{{ else }}POST{{ end }}"
+      - "{{ .Inputs.url }}"
+      - "{{ .Inputs.param }}=rO0ABXNyABdqYXZhLnV0aWwuUHJpb3JpdHlRdWV1ZQ=="
+      - "Content-Type: application/x-www-form-urlencoded"
+    timeout: 45s

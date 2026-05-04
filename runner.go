@@ -82,12 +82,18 @@ type Result struct {
 	Elapsed time.Duration
 }
 
+// ApprovalFunc is called before executing a step that requires operator approval.
+// It receives the step ID, tool name, expanded args, and target.
+// Return nil to approve, or an error to skip the step.
+type ApprovalFunc func(ctx context.Context, stepID, tool string, args []string, target string) error
+
 // Runner executes a Chain. Validates scope via zoidberg/pkg/scope.
 // Emits audit events via zoidberg/pkg/audit.
 type Runner struct {
-	Scope    *pkgscope.Scope
-	AuditLog *audit.Logger
-	Logger   *slog.Logger
+	Scope       *pkgscope.Scope
+	AuditLog    *audit.Logger
+	Logger      *slog.Logger
+	ApprovalFn  ApprovalFunc // called for steps with requires_approval: true
 }
 
 // RunSimple executes a chain with no named inputs (Phase 1 API).
@@ -161,6 +167,20 @@ func (r *Runner) Run(ctx context.Context, c Chain, target string, inputs map[str
 				}
 			}
 
+			// Approval gate.
+			if step.RequiresApproval && r.ApprovalFn != nil {
+				expandedArgs := make([]string, len(step.Args))
+				for i, arg := range step.Args {
+					expandedArgs[i] = expandTemplate(arg, chainData)
+				}
+				if err := r.ApprovalFn(ctx, stepID, step.Tool, expandedArgs, target); err != nil {
+					log.Warn("step denied by approval gate",
+						"step", stepID, "tool", step.Tool, "error", err)
+					result.Steps = append(result.Steps, StepResult{StepID: stepID, Tool: step.Tool, Skipped: true})
+					continue
+				}
+			}
+
 			sr := r.runStep(ctx, step, stepID, target, stepOutputs, chainData)
 			result.Steps = append(result.Steps, sr)
 
@@ -189,6 +209,20 @@ func (r *Runner) Run(ctx context.Context, c Chain, target string, inputs map[str
 						log.Warn("skipping active step — scope denied",
 							"step", stepID, "tool", step.Tool, "error", err)
 						batchResults[j] = StepResult{StepID: stepID, Tool: step.Tool}
+						continue
+					}
+				}
+
+				// Approval gate (checked sequentially before parallel fan-out).
+				if step.RequiresApproval && r.ApprovalFn != nil {
+					expandedArgs := make([]string, len(step.Args))
+					for i, arg := range step.Args {
+						expandedArgs[i] = expandTemplate(arg, chainData)
+					}
+					if err := r.ApprovalFn(ctx, stepID, step.Tool, expandedArgs, target); err != nil {
+						log.Warn("step denied by approval gate",
+							"step", stepID, "tool", step.Tool, "error", err)
+						batchResults[j] = StepResult{StepID: stepID, Tool: step.Tool, Skipped: true}
 						continue
 					}
 				}

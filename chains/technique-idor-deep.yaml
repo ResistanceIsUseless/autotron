@@ -1,0 +1,70 @@
+name: technique-idor-deep
+description: Deep IDOR testing with sequential IDs, UUID prediction, and parameter pollution.
+scope_required: true
+active_required: true
+inputs:
+  url: "Base URL of the resource endpoint"
+  own_id: "Your own resource ID"
+  auth_header: "Authorization header value"
+  id_param: "Name of the ID parameter (default: id)"
+
+steps:
+  - id: own-resource
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.url }}/{{ .Inputs.own_id }}"
+      - "Authorization: {{ .Inputs.auth_header }}"
+    timeout: 30s
+    capture:
+      own_status: "HTTP (\\d+)"
+
+  - id: sequential-prev
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.url }}/1"
+      - "Authorization: {{ .Inputs.auth_header }}"
+    timeout: 30s
+    capture:
+      seq_prev_status: "HTTP (\\d+)"
+
+  - id: sequential-next
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.url }}/9999"
+      - "Authorization: {{ .Inputs.auth_header }}"
+    timeout: 30s
+    capture:
+      seq_next_status: "HTTP (\\d+)"
+
+  - id: no-auth
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.url }}/{{ .Inputs.own_id }}"
+    timeout: 30s
+    capture:
+      noauth_status: "HTTP (\\d+)"
+
+  - id: param-pollution
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.url }}?{{ if .Inputs.id_param }}{{ .Inputs.id_param }}{{ else }}id{{ end }}={{ .Inputs.own_id }}&{{ if .Inputs.id_param }}{{ .Inputs.id_param }}{{ else }}id{{ end }}=1"
+      - "Authorization: {{ .Inputs.auth_header }}"
+    timeout: 30s
+    capture:
+      pollution_status: "HTTP (\\d+)"
+
+  - id: method-override
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.url }}/{{ .Inputs.own_id }}"
+      - "Authorization: {{ .Inputs.auth_header }}"
+      - "X-HTTP-Method-Override: DELETE"
+    timeout: 30s
+    capture:
+      override_status: "HTTP (\\d+)"

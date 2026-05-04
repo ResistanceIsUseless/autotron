@@ -1,0 +1,46 @@
+name: technique-oauth
+description: Test OAuth implementation for common misconfigurations (open redirect, token leakage, CSRF).
+scope_required: true
+active_required: true
+inputs:
+  auth_url: "OAuth authorization endpoint URL"
+  client_id: "OAuth client_id"
+  redirect_uri: "Legitimate redirect_uri"
+
+steps:
+  - id: baseline-auth
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.auth_url }}?response_type=code&client_id={{ .Inputs.client_id }}&redirect_uri={{ .Inputs.redirect_uri }}&state=zoidberg_test"
+    timeout: 30s
+    capture:
+      baseline_status: "HTTP (\\d+)"
+
+  - id: open-redirect-test
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.auth_url }}?response_type=code&client_id={{ .Inputs.client_id }}&redirect_uri=https://evil.example.com/callback&state=zoidberg_redir"
+    timeout: 30s
+    capture:
+      redirect_status: "HTTP (\\d+)"
+      redirect_location: "Location: (\\S+)"
+
+  - id: token-in-url-test
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.auth_url }}?response_type=token&client_id={{ .Inputs.client_id }}&redirect_uri={{ .Inputs.redirect_uri }}&state=zoidberg_token"
+    timeout: 30s
+    capture:
+      implicit_status: "HTTP (\\d+)"
+
+  - id: no-state-csrf
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.auth_url }}?response_type=code&client_id={{ .Inputs.client_id }}&redirect_uri={{ .Inputs.redirect_uri }}"
+    timeout: 30s
+    capture:
+      no_state_status: "HTTP (\\d+)"

