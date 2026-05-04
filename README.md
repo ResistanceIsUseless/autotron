@@ -1,35 +1,91 @@
 # Autotron
 
-Autotron is a graph-driven attack-surface management and recon orchestration platform.
-
-It runs a configurable enrichment pipeline over discovered assets, stores relationships in Neo4j, and produces triage-focused findings and reports.
+Deterministic tool-chain execution engine and graph-driven attack-surface management platform. Zero LLM calls, ever.
 
 ## What it does
 
-- Seeds scans from one or more target domains.
-- Expands surface through typed nodes (Domain, Subdomain, IP, Service, URL, Endpoint, JSFile, Form, ScanRun).
-- Executes enrichers (external tools/helpers) based on node type + predicates.
-- Parses tool output into normalized nodes, edges, and findings.
-- Enforces scope/depth controls and dedup across pipeline stages.
-- Generates top-findings output and per-host reports (`text`, `json`, `markdown`).
+Autotron has two execution modes:
 
-## High-level flow
+**Chain engine** (`autotron run`) — Executes YAML-defined tool chains with scope enforcement and audit logging. Chains are shareable, replayable, and composable. Used by [zoidberg](https://github.com/ResistanceIsUseless/zoidberg) to run techniques, or standalone from the CLI.
 
-1. `Domain` seeds are written to Neo4j.
-2. Enabled enrichers subscribe to matching pending nodes.
-3. Tool output is parsed into graph updates.
-4. New graph artifacts trigger additional enrichers until convergence/budget limits.
-5. Findings are queryable through CLI reports and web UI.
+**ASM pipeline** (`asm scan`) — Graph-driven enrichment loop over discovered assets. Seeds domains into Neo4j, dispatches enrichers based on node type, parses output into normalized graph updates, and iterates until convergence or budget exhaustion.
+
+### Three-repo architecture
+
+| Repo | Role |
+|------|------|
+| [zoidberg](https://github.com/ResistanceIsUseless/zoidberg) | Operator layer — decides what to run, LLM routing, scope enforcement |
+| **autotron** (this repo) | Execution layer — deterministic chains and ASM pipeline |
+| [fieldkit-mcp](https://github.com/ResistanceIsUseless/fieldkit-mcp) | Tool layer — MCP server exposing security tools |
+
+Autotron imports `zoidberg/pkg/scope` for target validation and `zoidberg/pkg/audit` for hash-chained JSONL logging. It does **not** import fieldkit-mcp — autotron shells out to binaries directly via `exec.Command`.
 
 ## Repository layout
 
-- `cmd/asm/` - main CLI (`scan`, `validate`, `report`, `webui`)
-- `internal/engine/` - orchestration, dispatch, scope/depth controls
-- `internal/graph/` - Neo4j schema + query/write logic
-- `internal/parsers/` - parser implementations and contracts
-- `configs/asm.yaml` - global config (Neo4j, scope, budget, scan settings)
-- `configs/enrichers.yaml` - enricher catalog and runtime wiring
-- `docs/` - setup and workflow docs for specific helper modules
+- `runner.go` — public `Runner`, `Step`, `Chain` types (embeddable library)
+- `cmd/autotron/` — chain CLI (`run`, `validate`)
+- `cmd/asm/` — ASM pipeline CLI (`scan`, `validate`, `report`, `webui`)
+- `chains/` — built-in canonical chain definitions
+- `internal/loader/` — YAML chain loader and validator
+- `internal/engine/` — ASM enrichment dispatcher, scope, scheduling
+- `internal/graph/` — Neo4j schema + query/write logic
+- `internal/parsers/` — tool output parser implementations
+- `configs/asm.yaml` — global ASM config (Neo4j, scope, budget, scan settings)
+- `configs/enrichers.yaml` — enricher catalog and runtime wiring
+- `docs/` — setup docs and [ARCHITECTURE.md](docs/ARCHITECTURE.md)
+
+## Chain engine
+
+Run deterministic tool chains with scope enforcement:
+
+```bash
+# Run a chain
+autotron run chains/recon-basic.yaml --target example.com --scope engagement.yaml
+
+# Validate a chain definition
+autotron validate chains/recon-basic.yaml
+```
+
+### Chain format
+
+```yaml
+name: recon-basic
+description: "Passive recon: subdomains -> DNS -> HTTP"
+scope_required: true
+active_required: false
+
+steps:
+  - id: subfinder
+    tool: subfinder
+    args: ["-d", "{{target}}", "-silent"]
+    timeout: "120s"
+
+  - id: dnsx
+    tool: dnsx
+    args: ["-silent", "-resp"]
+    input_from: subfinder   # pipes subfinder stdout as stdin
+    timeout: "120s"
+
+  - id: httpx
+    tool: httpx
+    args: ["-silent", "-status-code", "-title", "-tech-detect"]
+    input_from: subfinder
+    timeout: "180s"
+```
+
+`{{target}}` is expanded to the `--target` argument. `input_from` pipes the referenced step's stdout as stdin. Steps with `active: true` require the scope file to have `active_enabled: true`.
+
+### Install
+
+```bash
+go install github.com/ResistanceIsUseless/autotron/cmd/autotron@latest
+```
+
+---
+
+## ASM pipeline
+
+The ASM pipeline is the graph-driven enrichment engine.
 
 ## Feature matrix
 
@@ -85,17 +141,22 @@ go run ./cmd/asm validate
 - Neo4j reachable at your configured URI
 - External tools/helpers referenced by enabled enrichers
 
-## Install (primary)
+## Install
 
-Use `go install` as the default install method:
+**Requirements:** Go 1.24+, Neo4j 5+ (for ASM pipeline)
 
 ```bash
+# Chain engine CLI
+go install github.com/ResistanceIsUseless/autotron/cmd/autotron@latest
+
+# ASM pipeline CLI
 go install github.com/ResistanceIsUseless/autotron/cmd/asm@latest
 ```
 
-Then verify:
+Verify:
 
 ```bash
+autotron --help
 asm --help
 ```
 
@@ -208,6 +269,7 @@ go run ./cmd/asm validate
 
 ## Notable docs
 
+- `docs/ARCHITECTURE.md` — boundary document, cross-linked with zoidberg and fieldkit-mcp
 - `asm-pipeline-plan.md`
 - `docs/report_example.md`
 - `docs/missing-checks-implementation-backlog.md`
@@ -216,7 +278,6 @@ go run ./cmd/asm validate
 - `docs/cloud-bucket-check-setup.md`
 - `docs/mail-posture-setup.md`
 - `docs/web-advanced-setup.md`
-- `docs/ai-integration-next-phase.md`
 
 ## Safety and usage
 
