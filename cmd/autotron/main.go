@@ -30,6 +30,7 @@ var (
 	auditDir     string
 	logLevel     string
 	outputFormat string
+	inputFlags   []string
 	version      = "dev"
 )
 
@@ -106,7 +107,22 @@ func runCmd() *cobra.Command {
 				"scope_file", scopeFile,
 			)
 
-			result, err := runner.Run(ctx, chain, target)
+			// Parse --input key=value flags.
+			inputs := make(map[string]string)
+			for _, kv := range inputFlags {
+				if k, v, ok := strings.Cut(kv, "="); ok {
+					inputs[k] = v
+				} else {
+					return fmt.Errorf("invalid --input format %q (expected key=value)", kv)
+				}
+			}
+
+			var result autotron.Result
+			if len(inputs) > 0 {
+				result, err = runner.Run(ctx, chain, target, inputs)
+			} else {
+				result, err = runner.RunSimple(ctx, chain, target)
+			}
 			if err != nil {
 				return fmt.Errorf("chain failed: %w", err)
 			}
@@ -148,6 +164,7 @@ func runCmd() *cobra.Command {
 	cmd.Flags().StringVar(&scopeFile, "scope", "", "path to engagement scope YAML")
 	cmd.Flags().StringVar(&auditDir, "audit-dir", "", "directory for audit JSONL (default ~/.autotron/audit)")
 	cmd.Flags().StringVar(&outputFormat, "output-format", "jsonl", "output format: jsonl, markdown, html")
+	cmd.Flags().StringArrayVar(&inputFlags, "input", nil, "named input as key=value (repeatable)")
 	_ = cmd.MarkFlagRequired("target")
 	return cmd
 }

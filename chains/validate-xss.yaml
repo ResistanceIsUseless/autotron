@@ -1,0 +1,33 @@
+name: validate-xss
+description: Validate a potential XSS finding by sending a canary payload and checking reflection.
+scope_required: true
+active_required: true
+inputs:
+  url: "Target URL with injectable parameter"
+  param: "Parameter name to test"
+
+steps:
+  - id: inject
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.url }}?{{ .Inputs.param }}=<zoid{{.Target}}xss>"
+    timeout: 30s
+
+  - id: check-reflection
+    tool: grep
+    args:
+      - "-c"
+      - "<zoid{{ .Target }}xss>"
+    input_from: inject
+    capture:
+      match_count: "^(\\d+)"
+
+  - id: check-encoding
+    tool: grep
+    args:
+      - "-c"
+      - "&lt;zoid"
+    input_from: inject
+    capture:
+      encoded_count: "^(\\d+)"

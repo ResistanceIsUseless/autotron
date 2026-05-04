@@ -10,21 +10,25 @@ import (
 
 // rawChain is the YAML representation before duration parsing.
 type rawChain struct {
-	Name           string    `yaml:"name"`
-	Description    string    `yaml:"description"`
-	ScopeRequired  bool      `yaml:"scope_required"`
-	ActiveRequired bool      `yaml:"active_required"`
-	Steps          []rawStep `yaml:"steps"`
+	Name           string            `yaml:"name"`
+	Description    string            `yaml:"description"`
+	ScopeRequired  bool              `yaml:"scope_required"`
+	ActiveRequired bool              `yaml:"active_required"`
+	Inputs         map[string]string `yaml:"inputs"`
+	Steps          []rawStep         `yaml:"steps"`
 }
 
 type rawStep struct {
-	ID        string   `yaml:"id"`
-	Tool      string   `yaml:"tool"`
-	Args      []string `yaml:"args"`
-	InputFrom string   `yaml:"input_from"`
-	Parallel  bool     `yaml:"parallel"`
-	Timeout   string   `yaml:"timeout"`
-	Active    bool     `yaml:"active"`
+	ID               string            `yaml:"id"`
+	Tool             string            `yaml:"tool"`
+	Args             []string          `yaml:"args"`
+	InputFrom        string            `yaml:"input_from"`
+	Parallel         bool              `yaml:"parallel"`
+	Timeout          string            `yaml:"timeout"`
+	Active           bool              `yaml:"active"`
+	If               string            `yaml:"if"`
+	Capture          map[string]string `yaml:"capture"`
+	RequiresApproval bool              `yaml:"requires_approval"`
 }
 
 // LoadChain reads a chain definition from a YAML file.
@@ -55,6 +59,7 @@ func ParseChain(data []byte) (Chain, error) {
 		Description:    raw.Description,
 		ScopeRequired:  raw.ScopeRequired,
 		ActiveRequired: raw.ActiveRequired,
+		Inputs:         raw.Inputs,
 	}
 
 	seen := make(map[string]bool)
@@ -86,13 +91,16 @@ func ParseChain(data []byte) (Chain, error) {
 		}
 
 		c.Steps = append(c.Steps, Step{
-			ID:        id,
-			Tool:      rs.Tool,
-			Args:      rs.Args,
-			InputFrom: rs.InputFrom,
-			Parallel:  rs.Parallel,
-			Timeout:   timeout,
-			Active:    rs.Active,
+			ID:               id,
+			Tool:             rs.Tool,
+			Args:             rs.Args,
+			InputFrom:        rs.InputFrom,
+			Parallel:         rs.Parallel,
+			Timeout:          timeout,
+			Active:           rs.Active,
+			If:               rs.If,
+			Capture:          rs.Capture,
+			RequiresApproval: rs.RequiresApproval,
 		})
 	}
 

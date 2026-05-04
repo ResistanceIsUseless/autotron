@@ -1,0 +1,23 @@
+name: validate-rce
+description: Validate a potential RCE by injecting a time-based canary and measuring response delay.
+scope_required: true
+active_required: true
+inputs:
+  url: "Target URL with injectable parameter"
+  param: "Parameter name to test"
+  method: "HTTP method (default GET)"
+
+steps:
+  - id: baseline
+    tool: http
+    args:
+      - "{{ if .Inputs.method }}{{ .Inputs.method }}{{ else }}GET{{ end }}"
+      - "{{ .Inputs.url }}?{{ .Inputs.param }}=harmless"
+    timeout: 30s
+
+  - id: time-canary
+    tool: http
+    args:
+      - "{{ if .Inputs.method }}{{ .Inputs.method }}{{ else }}GET{{ end }}"
+      - "{{ .Inputs.url }}?{{ .Inputs.param }}=;sleep+5"
+    timeout: 30s

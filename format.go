@@ -22,11 +22,17 @@ func FormatJSONL(w io.Writer, r Result) error {
 			"duration":  sr.Duration.String(),
 			"bytes_out": len(sr.Stdout),
 		}
+		if sr.Skipped {
+			entry["skipped"] = true
+		}
 		if len(sr.Stdout) > 0 {
 			entry["stdout"] = string(sr.Stdout)
 		}
 		if sr.Err != nil {
 			entry["error"] = sr.Err.Error()
+		}
+		if len(sr.Captured) > 0 {
+			entry["captured"] = sr.Captured
 		}
 		if err := enc.Encode(entry); err != nil {
 			return err
@@ -44,11 +50,21 @@ func FormatMarkdown(w io.Writer, r Result) error {
 
 	for _, sr := range r.Steps {
 		fmt.Fprintf(w, "## %s (`%s`)\n\n", sr.StepID, sr.Tool)
+		if sr.Skipped {
+			fmt.Fprintf(w, "- **Skipped** (condition false)\n\n")
+			continue
+		}
 		fmt.Fprintf(w, "- Exit code: %d\n", sr.ExitCode)
 		fmt.Fprintf(w, "- Duration: %s\n", sr.Duration)
 		fmt.Fprintf(w, "- Output bytes: %d\n", len(sr.Stdout))
 		if sr.Err != nil {
 			fmt.Fprintf(w, "- Error: %s\n", sr.Err)
+		}
+		if len(sr.Captured) > 0 {
+			fmt.Fprintf(w, "- Captured:\n")
+			for k, v := range sr.Captured {
+				fmt.Fprintf(w, "  - %s: `%s`\n", k, v)
+			}
 		}
 		if len(sr.Stdout) > 0 {
 			fmt.Fprintf(w, "\n```\n%s", string(sr.Stdout))

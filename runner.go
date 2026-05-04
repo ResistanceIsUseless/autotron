@@ -12,8 +12,10 @@ import (
 	"fmt"
 	"log/slog"
 	"os/exec"
+	"regexp"
 	"strings"
 	"sync"
+	"text/template"
 	"time"
 
 	"github.com/ResistanceIsUseless/zoidberg/pkg/audit"
@@ -23,22 +25,40 @@ import (
 
 // Step is a single tool invocation with typed inputs/outputs.
 type Step struct {
-	ID        string         `yaml:"id"`
-	Tool      string         `yaml:"tool"`      // binary name; must be on PATH
-	Args      []string       `yaml:"args"`      // command arguments (Go templates expanded)
-	InputFrom string         `yaml:"input_from"` // previous step ID; stdout piped as stdin
-	Parallel  bool           `yaml:"parallel"`  // if true, sibling steps run concurrently
-	Timeout   time.Duration  `yaml:"timeout"`   // per-step timeout (default 120s)
-	Active    bool           `yaml:"active"`    // requires active scanning permission
+	ID               string            `yaml:"id"`
+	Tool             string            `yaml:"tool"`              // binary name, or built-in type: "http", "autotron"
+	Args             []string          `yaml:"args"`              // command arguments (Go templates expanded)
+	InputFrom        string            `yaml:"input_from"`        // previous step ID; stdout piped as stdin
+	Parallel         bool              `yaml:"parallel"`          // if true, sibling steps run concurrently
+	Timeout          time.Duration     `yaml:"timeout"`           // per-step timeout (default 120s)
+	Active           bool              `yaml:"active"`            // requires active scanning permission
+	If               string            `yaml:"if"`                // conditional: Go template evaluated as boolean
+	Capture          map[string]string `yaml:"capture"`           // regex extraction rules from stdout
+	RequiresApproval bool              `yaml:"requires_approval"` // parsed now, enforced in Phase 2c
 }
 
 // Chain is an ordered DAG of Steps.
 type Chain struct {
-	Name           string `yaml:"name"`
-	Description    string `yaml:"description"`
-	ScopeRequired  bool   `yaml:"scope_required"`
-	ActiveRequired bool   `yaml:"active_required"`
-	Steps          []Step `yaml:"steps"`
+	Name           string            `yaml:"name"`
+	Description    string            `yaml:"description"`
+	ScopeRequired  bool              `yaml:"scope_required"`
+	ActiveRequired bool              `yaml:"active_required"`
+	Inputs         map[string]string `yaml:"inputs"`   // named parameters (key=name, value=description)
+	Steps          []Step            `yaml:"steps"`
+}
+
+// ChainData is the template context available to all step args and conditions.
+type ChainData struct {
+	Target string
+	Inputs map[string]string
+	Steps  map[string]*StepOutput
+}
+
+// StepOutput holds a completed step's stdout and captured fields.
+type StepOutput struct {
+	Stdout   string
+	Captured map[string]string
+	ExitCode int
 }
 
 // StepResult captures one step's execution output.
@@ -50,6 +70,8 @@ type StepResult struct {
 	ExitCode int
 	Duration time.Duration
 	Err      error
+	Captured map[string]string // populated from capture rules
+	Skipped  bool              // true if skipped by if-clause
 }
 
 // Result aggregates all step results from a chain run.
@@ -68,10 +90,17 @@ type Runner struct {
 	Logger   *slog.Logger
 }
 
-// Run executes a chain against a target. Each step is validated against
-// scope before execution. Results from earlier steps can be piped to
-// later steps via InputFrom.
-func (r *Runner) Run(ctx context.Context, c Chain, target string) (Result, error) {
+// RunSimple executes a chain with no named inputs (Phase 1 API).
+func (r *Runner) RunSimple(ctx context.Context, c Chain, target string) (Result, error) {
+	return r.Run(ctx, c, target, nil)
+}
+
+// Run executes a chain against a target with optional named inputs.
+// Each step is validated against scope before execution. Results from
+// earlier steps can be piped to later steps via InputFrom. Steps with
+// If conditions are evaluated and skipped when false. Capture rules
+// extract structured data from stdout for use in later step templates.
+func (r *Runner) Run(ctx context.Context, c Chain, target string, inputs map[string]string) (Result, error) {
 	start := time.Now()
 	result := Result{Chain: c.Name, Target: target}
 	log := r.logger()
@@ -89,11 +118,20 @@ func (r *Runner) Run(ctx context.Context, c Chain, target string) (Result, error
 		}
 	}
 
-	// Index step results for InputFrom piping.
+	// Initialize template context.
+	chainData := &ChainData{
+		Target: target,
+		Inputs: inputs,
+		Steps:  make(map[string]*StepOutput),
+	}
+	if chainData.Inputs == nil {
+		chainData.Inputs = make(map[string]string)
+	}
+
+	// Index step results for InputFrom piping (raw bytes).
 	stepOutputs := make(map[string][]byte)
 
-	// Group steps into batches: consecutive parallel steps form one batch,
-	// each sequential step is its own batch.
+	// Group steps into batches.
 	batches := groupParallelBatches(c.Steps)
 
 	for _, batch := range batches {
@@ -102,9 +140,18 @@ func (r *Runner) Run(ctx context.Context, c Chain, target string) (Result, error
 		}
 
 		if len(batch) == 1 {
-			// Single step — run sequentially.
 			step := batch[0]
 			stepID := stepIDOrDefault(step, indexOf(step, c.Steps))
+
+			// Evaluate if-clause.
+			if step.If != "" {
+				val := expandTemplate(step.If, chainData)
+				if isTemplateFalsy(val) {
+					log.Info("step skipped by condition", "step", stepID, "if", step.If)
+					result.Steps = append(result.Steps, StepResult{StepID: stepID, Tool: step.Tool, Skipped: true})
+					continue
+				}
+			}
 
 			if step.Active && r.Scope != nil {
 				if err := r.Scope.RequiresActive(ctx, target); err != nil {
@@ -114,7 +161,7 @@ func (r *Runner) Run(ctx context.Context, c Chain, target string) (Result, error
 				}
 			}
 
-			sr := r.runStep(ctx, step, stepID, target, stepOutputs)
+			sr := r.runStep(ctx, step, stepID, target, stepOutputs, chainData)
 			result.Steps = append(result.Steps, sr)
 
 			if sr.Err != nil {
@@ -147,7 +194,7 @@ func (r *Runner) Run(ctx context.Context, c Chain, target string) (Result, error
 				}
 
 				g.Go(func() error {
-					sr := r.runStep(gctx, step, stepID, target, stepOutputs)
+					sr := r.runStep(gctx, step, stepID, target, stepOutputs, chainData)
 					batchResults[j] = sr
 					if sr.Err != nil {
 						return fmt.Errorf("step %s failed: %w", stepID, sr.Err)
@@ -215,7 +262,7 @@ func indexOf(s Step, steps []Step) int {
 	return 0
 }
 
-func (r *Runner) runStep(ctx context.Context, step Step, stepID, target string, outputs map[string][]byte) StepResult {
+func (r *Runner) runStep(ctx context.Context, step Step, stepID, target string, outputs map[string][]byte, chainData *ChainData) StepResult {
 	sr := StepResult{StepID: stepID, Tool: step.Tool}
 	start := time.Now()
 
@@ -227,41 +274,66 @@ func (r *Runner) runStep(ctx context.Context, step Step, stepID, target string, 
 	stepCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	// Expand {{target}} in args.
+	// Expand args via Go templates (falls back to literal on error).
 	expandedArgs := make([]string, len(step.Args))
 	for i, arg := range step.Args {
-		expandedArgs[i] = strings.ReplaceAll(arg, "{{target}}", target)
+		expandedArgs[i] = expandTemplate(arg, chainData)
 	}
 
-	cmd := exec.CommandContext(stepCtx, step.Tool, expandedArgs...)
-
-	// Pipe stdin from previous step if configured.
+	// Resolve stdin from previous step.
+	var stdin *bytes.Reader
 	if step.InputFrom != "" {
 		if prev, ok := outputs[step.InputFrom]; ok {
-			cmd.Stdin = bytes.NewReader(prev)
+			stdin = bytes.NewReader(prev)
 		}
 	}
 
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	// Dispatch based on step type.
+	var stdoutB, stderrB []byte
+	var exitCode int
+	var runErr error
 
-	err := cmd.Run()
+	switch step.Tool {
+	case "http", "autotron", "browser", "mcp":
+		stdoutB, stderrB, exitCode, runErr = stepDispatcher(stepCtx, step, expandedArgs, stdin)
+	default:
+		stdoutB, stderrB, exitCode, runErr = dispatchExec(stepCtx, step.Tool, expandedArgs, stdin)
+	}
+
 	sr.Duration = time.Since(start)
-	sr.Stdout = stdout.Bytes()
-	sr.Stderr = stderr.Bytes()
+	sr.Stdout = stdoutB
+	sr.Stderr = stderrB
+	sr.ExitCode = exitCode
+	sr.Err = runErr
 
-	if err != nil {
-		var exitErr *exec.ExitError
-		if ok := errorAs(err, &exitErr); ok {
-			sr.ExitCode = exitErr.ExitCode()
-			// Non-zero exit is not always fatal — tool ran but found nothing.
-			sr.Err = nil
-		} else {
-			sr.ExitCode = -1
-			sr.Err = err
+	// Capture extraction: apply regex patterns to stdout.
+	if len(step.Capture) > 0 {
+		sr.Captured = make(map[string]string)
+		out := string(sr.Stdout)
+		for name, pattern := range step.Capture {
+			re, err := regexp.Compile(pattern)
+			if err != nil {
+				continue
+			}
+			if m := re.FindStringSubmatch(out); len(m) > 1 {
+				sr.Captured[name] = m[1]
+			} else if len(m) == 1 {
+				sr.Captured[name] = m[0]
+			}
 		}
 	}
+
+	// Populate chainData for downstream templates.
+	so := &StepOutput{
+		Stdout:   string(sr.Stdout),
+		ExitCode: sr.ExitCode,
+	}
+	if sr.Captured != nil {
+		so.Captured = sr.Captured
+	} else {
+		so.Captured = make(map[string]string)
+	}
+	chainData.Steps[stepID] = so
 
 	// Best-effort audit logging.
 	if r.AuditLog != nil {
@@ -288,6 +360,29 @@ func (r *Runner) logger() *slog.Logger {
 		return r.Logger
 	}
 	return slog.Default()
+}
+
+// expandTemplate evaluates s as a Go text/template with chainData as context.
+// Backward compat: bare {{target}} is rewritten to {{ .Target }} before evaluation.
+func expandTemplate(s string, data *ChainData) string {
+	// Rewrite legacy {{target}} → {{ .Target }} for backward compat.
+	s = strings.ReplaceAll(s, "{{target}}", "{{ .Target }}")
+
+	t, err := template.New("").Parse(s)
+	if err != nil {
+		return s // return literal on parse error
+	}
+	var buf bytes.Buffer
+	if err := t.Execute(&buf, data); err != nil {
+		return s
+	}
+	return buf.String()
+}
+
+// isTemplateFalsy returns true if the evaluated template result means "skip".
+func isTemplateFalsy(s string) bool {
+	s = strings.TrimSpace(s)
+	return s == "" || s == "false" || s == "0" || s == "<no value>"
 }
 
 // errorAs is a thin wrapper to avoid import-cycle issues with errors.As in

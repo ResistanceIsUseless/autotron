@@ -1,0 +1,25 @@
+name: validate-ssrf
+description: Validate a potential SSRF by injecting a callback URL and checking for interaction.
+scope_required: true
+active_required: true
+inputs:
+  url: "Target URL with injectable parameter"
+  param: "Parameter name to test"
+  callback: "OOB callback URL to check for interaction"
+
+steps:
+  - id: inject
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.url }}?{{ .Inputs.param }}={{ .Inputs.callback }}"
+    timeout: 30s
+
+  - id: check-response
+    tool: grep
+    args:
+      - "-i"
+      - "error\\|timeout\\|refused\\|blocked"
+    input_from: inject
+    capture:
+      blocked_indicator: "(error|timeout|refused|blocked)"

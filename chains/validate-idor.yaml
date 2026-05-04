@@ -1,0 +1,29 @@
+name: validate-idor
+description: Validate a potential IDOR by accessing a resource with an alternate identifier.
+scope_required: true
+active_required: true
+inputs:
+  url: "Target URL containing resource identifier"
+  auth_header: "Authorization header value for authenticated session"
+  alt_id: "Alternate resource identifier to test access"
+
+steps:
+  - id: own-resource
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.url }}"
+      - "Authorization: {{ .Inputs.auth_header }}"
+    timeout: 30s
+    capture:
+      own_status: "HTTP (\\d+)"
+
+  - id: other-resource
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.alt_id }}"
+      - "Authorization: {{ .Inputs.auth_header }}"
+    timeout: 30s
+    capture:
+      other_status: "HTTP (\\d+)"

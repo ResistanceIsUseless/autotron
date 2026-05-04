@@ -1,0 +1,35 @@
+name: validate-sqli
+description: Validate a potential SQL injection by sending boolean-based payloads and comparing responses.
+scope_required: true
+active_required: true
+inputs:
+  url: "Target URL with injectable parameter"
+  param: "Parameter name to test"
+
+steps:
+  - id: baseline
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.url }}?{{ .Inputs.param }}=1"
+    timeout: 30s
+    capture:
+      baseline_length: "(?s)^(.*)$"
+
+  - id: true-condition
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.url }}?{{ .Inputs.param }}=1' AND '1'='1"
+    timeout: 30s
+    capture:
+      true_length: "(?s)^(.*)$"
+
+  - id: false-condition
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.url }}?{{ .Inputs.param }}=1' AND '1'='2"
+    timeout: 30s
+    capture:
+      false_length: "(?s)^(.*)$"
