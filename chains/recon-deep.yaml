@@ -1,0 +1,32 @@
+# recon-deep — comprehensive passive reconnaissance chain.
+# Enumerates subdomains from multiple sources, resolves DNS,
+# probes HTTP, and runs subscope for deep subdomain analysis.
+
+name: recon-deep
+description: "Deep passive recon: multi-source subdomain discovery → DNS → HTTP → subscope"
+scope_required: true
+active_required: false
+
+steps:
+  - id: subfinder
+    tool: subfinder
+    args: ["-d", "{{target}}", "-silent", "-all"]
+    timeout: "300s"
+
+  - id: dnsx
+    tool: dnsx
+    args: ["-silent", "-resp", "-a", "-aaaa", "-cname", "-mx", "-ns"]
+    input_from: subfinder
+    timeout: "300s"
+
+  - id: httpx
+    tool: httpx
+    args: ["-silent", "-status-code", "-title", "-tech-detect", "-follow-redirects"]
+    input_from: subfinder
+    timeout: "300s"
+
+  - id: subscope
+    tool: subscope
+    args: ["-t", "{{target}}", "-silent"]
+    input_from: subfinder
+    timeout: "300s"

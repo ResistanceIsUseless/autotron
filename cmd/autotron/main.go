@@ -25,11 +25,12 @@ import (
 )
 
 var (
-	scopeFile string
-	target    string
-	auditDir  string
-	logLevel  string
-	version   = "dev"
+	scopeFile    string
+	target       string
+	auditDir     string
+	logLevel     string
+	outputFormat string
+	version      = "dev"
 )
 
 func main() {
@@ -110,15 +111,24 @@ func runCmd() *cobra.Command {
 				return fmt.Errorf("chain failed: %w", err)
 			}
 
-			// Print step results.
-			for _, sr := range result.Steps {
-				if len(sr.Stdout) > 0 {
-					fmt.Fprintf(os.Stdout, "--- %s (%s) ---\n", sr.StepID, sr.Tool)
-					os.Stdout.Write(sr.Stdout)
-					if !strings.HasSuffix(string(sr.Stdout), "\n") {
-						fmt.Fprintln(os.Stdout)
-					}
+			// Format output.
+			switch outputFormat {
+			case "markdown":
+				if err := autotron.FormatMarkdown(os.Stdout, result); err != nil {
+					return fmt.Errorf("format markdown: %w", err)
 				}
+			case "html":
+				if err := autotron.FormatHTML(os.Stdout, result); err != nil {
+					return fmt.Errorf("format html: %w", err)
+				}
+			default: // "jsonl"
+				if err := autotron.FormatJSONL(os.Stdout, result); err != nil {
+					return fmt.Errorf("format jsonl: %w", err)
+				}
+			}
+
+			// Always write stderr separately.
+			for _, sr := range result.Steps {
 				if len(sr.Stderr) > 0 {
 					fmt.Fprintf(os.Stderr, "[%s stderr] %s", sr.StepID, string(sr.Stderr))
 				}
@@ -137,6 +147,7 @@ func runCmd() *cobra.Command {
 	cmd.Flags().StringVar(&target, "target", "", "target domain, IP, or URL")
 	cmd.Flags().StringVar(&scopeFile, "scope", "", "path to engagement scope YAML")
 	cmd.Flags().StringVar(&auditDir, "audit-dir", "", "directory for audit JSONL (default ~/.autotron/audit)")
+	cmd.Flags().StringVar(&outputFormat, "output-format", "jsonl", "output format: jsonl, markdown, html")
 	_ = cmd.MarkFlagRequired("target")
 	return cmd
 }

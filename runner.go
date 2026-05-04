@@ -13,10 +13,12 @@ import (
 	"log/slog"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ResistanceIsUseless/zoidberg/pkg/audit"
 	pkgscope "github.com/ResistanceIsUseless/zoidberg/pkg/scope"
+	"golang.org/x/sync/errgroup"
 )
 
 // Step is a single tool invocation with typed inputs/outputs.
@@ -90,45 +92,127 @@ func (r *Runner) Run(ctx context.Context, c Chain, target string) (Result, error
 	// Index step results for InputFrom piping.
 	stepOutputs := make(map[string][]byte)
 
-	for i, step := range c.Steps {
+	// Group steps into batches: consecutive parallel steps form one batch,
+	// each sequential step is its own batch.
+	batches := groupParallelBatches(c.Steps)
+
+	for _, batch := range batches {
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
 
-		// Per-step scope check for active tools.
-		if step.Active && r.Scope != nil {
-			if err := r.Scope.RequiresActive(ctx, target); err != nil {
-				log.Warn("skipping active step — scope denied",
-					"step", step.ID, "tool", step.Tool, "error", err)
-				continue
+		if len(batch) == 1 {
+			// Single step — run sequentially.
+			step := batch[0]
+			stepID := stepIDOrDefault(step, indexOf(step, c.Steps))
+
+			if step.Active && r.Scope != nil {
+				if err := r.Scope.RequiresActive(ctx, target); err != nil {
+					log.Warn("skipping active step — scope denied",
+						"step", stepID, "tool", step.Tool, "error", err)
+					continue
+				}
 			}
+
+			sr := r.runStep(ctx, step, stepID, target, stepOutputs)
+			result.Steps = append(result.Steps, sr)
+
+			if sr.Err != nil {
+				log.Error("step failed", "step", stepID, "tool", step.Tool, "error", sr.Err)
+				return result, fmt.Errorf("step %s failed: %w", stepID, sr.Err)
+			}
+
+			stepOutputs[stepID] = sr.Stdout
+			log.Info("step complete",
+				"step", stepID, "tool", step.Tool,
+				"exit_code", sr.ExitCode, "duration", sr.Duration,
+				"bytes_out", len(sr.Stdout),
+			)
+		} else {
+			// Parallel batch — fan out with errgroup.
+			g, gctx := errgroup.WithContext(ctx)
+			var mu sync.Mutex
+			batchResults := make([]StepResult, len(batch))
+
+			for j, step := range batch {
+				stepID := stepIDOrDefault(step, indexOf(step, c.Steps))
+
+				if step.Active && r.Scope != nil {
+					if err := r.Scope.RequiresActive(ctx, target); err != nil {
+						log.Warn("skipping active step — scope denied",
+							"step", stepID, "tool", step.Tool, "error", err)
+						batchResults[j] = StepResult{StepID: stepID, Tool: step.Tool}
+						continue
+					}
+				}
+
+				g.Go(func() error {
+					sr := r.runStep(gctx, step, stepID, target, stepOutputs)
+					batchResults[j] = sr
+					if sr.Err != nil {
+						return fmt.Errorf("step %s failed: %w", stepID, sr.Err)
+					}
+					mu.Lock()
+					stepOutputs[stepID] = sr.Stdout
+					mu.Unlock()
+					log.Info("step complete",
+						"step", stepID, "tool", step.Tool,
+						"exit_code", sr.ExitCode, "duration", sr.Duration,
+						"bytes_out", len(sr.Stdout),
+					)
+					return nil
+				})
+			}
+
+			if err := g.Wait(); err != nil {
+				result.Steps = append(result.Steps, batchResults...)
+				return result, err
+			}
+			result.Steps = append(result.Steps, batchResults...)
 		}
-
-		stepID := step.ID
-		if stepID == "" {
-			stepID = fmt.Sprintf("step-%d", i)
-		}
-
-		sr := r.runStep(ctx, step, stepID, target, stepOutputs)
-		result.Steps = append(result.Steps, sr)
-
-		if sr.Err != nil {
-			log.Error("step failed", "step", stepID, "tool", step.Tool, "error", sr.Err)
-			return result, fmt.Errorf("step %s failed: %w", stepID, sr.Err)
-		}
-
-		stepOutputs[stepID] = sr.Stdout
-		log.Info("step complete",
-			"step", stepID,
-			"tool", step.Tool,
-			"exit_code", sr.ExitCode,
-			"duration", sr.Duration,
-			"bytes_out", len(sr.Stdout),
-		)
 	}
 
 	result.Elapsed = time.Since(start)
 	return result, nil
+}
+
+// groupParallelBatches splits steps into batches. Consecutive steps with
+// Parallel: true form a single batch. Sequential steps are batches of one.
+func groupParallelBatches(steps []Step) [][]Step {
+	var batches [][]Step
+	var cur []Step
+
+	for _, s := range steps {
+		if s.Parallel {
+			cur = append(cur, s)
+		} else {
+			if len(cur) > 0 {
+				batches = append(batches, cur)
+				cur = nil
+			}
+			batches = append(batches, []Step{s})
+		}
+	}
+	if len(cur) > 0 {
+		batches = append(batches, cur)
+	}
+	return batches
+}
+
+func stepIDOrDefault(s Step, idx int) string {
+	if s.ID != "" {
+		return s.ID
+	}
+	return fmt.Sprintf("step-%d", idx)
+}
+
+func indexOf(s Step, steps []Step) int {
+	for i := range steps {
+		if steps[i].ID == s.ID && steps[i].Tool == s.Tool {
+			return i
+		}
+	}
+	return 0
 }
 
 func (r *Runner) runStep(ctx context.Context, step Step, stepID, target string, outputs map[string][]byte) StepResult {

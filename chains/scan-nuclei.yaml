@@ -1,0 +1,15 @@
+# scan-nuclei — active vulnerability scanning chain.
+# Runs nuclei against a host list provided via stdin.
+# Requires active scanning permission in scope.
+
+name: scan-nuclei
+description: "Active scan: nuclei vulnerability scanner against host list"
+scope_required: true
+active_required: true
+
+steps:
+  - id: nuclei
+    tool: nuclei
+    args: ["-silent", "-severity", "low,medium,high,critical", "-stats"]
+    active: true
+    timeout: "600s"

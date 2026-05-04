@@ -1,0 +1,27 @@
+# recon-and-scan — end-to-end pipeline: passive recon followed by active scanning.
+# Discovers subdomains, probes HTTP services, then runs nuclei against live hosts.
+# Requires active scanning permission.
+
+name: recon-and-scan
+description: "Full pipeline: subdomain discovery → HTTP probe → nuclei scan"
+scope_required: true
+active_required: true
+
+steps:
+  - id: subfinder
+    tool: subfinder
+    args: ["-d", "{{target}}", "-silent", "-all"]
+    timeout: "300s"
+
+  - id: httpx
+    tool: httpx
+    args: ["-silent", "-status-code", "-title"]
+    input_from: subfinder
+    timeout: "300s"
+
+  - id: nuclei
+    tool: nuclei
+    args: ["-silent", "-severity", "low,medium,high,critical", "-stats"]
+    input_from: httpx
+    active: true
+    timeout: "600s"
