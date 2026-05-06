@@ -73,6 +73,25 @@ func FormatMarkdown(w io.Writer, r Result) error {
 			}
 			fmt.Fprintf(w, "```\n\n")
 		}
+		// Surface stderr when the step failed (non-zero exit or
+		// produced no stdout). Without this the operator sees just
+		// "Exit code: 2 / Output bytes: 0" with no clue why the tool
+		// rejected its input — and pipeline steps depend on each
+		// other's stdout, so a silent stderr-only failure cascades.
+		// Truncate aggressively (1 KiB) to keep chat-mode rendering
+		// under provider message limits.
+		if (sr.ExitCode != 0 || len(sr.Stdout) == 0) && len(sr.Stderr) > 0 {
+			stderr := string(sr.Stderr)
+			const max = 1024
+			if len(stderr) > max {
+				stderr = stderr[:max] + "\n[... stderr truncated]"
+			}
+			fmt.Fprintf(w, "- Stderr:\n```\n%s", stderr)
+			if !strings.HasSuffix(stderr, "\n") {
+				fmt.Fprintln(w)
+			}
+			fmt.Fprintf(w, "```\n\n")
+		}
 	}
 	return nil
 }
