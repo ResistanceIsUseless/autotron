@@ -1,5 +1,15 @@
 name: technique-jwt
 description: Test JWT implementation for alg=none, weak secrets, and key confusion attacks.
+
+# Persistence note: this chain uses tool: http with capture: regex
+# for proof-of-concept checks. The current parser registry has no
+# entry that converts raw HTTP body bytes into graph nodes/findings,
+# so chain output is rendered to chat as markdown but NOT persisted
+# to Neo4j. Findings here live in the audit log + chat transcript
+# only. A future "capture_to_finding" Runner mechanism could emit
+# Finding nodes from non-empty `capture:` results at the chain level
+# (no parser needed since captures are already structured) — see
+# autotron issue tracker for "technique chain persistence".
 scope_required: true
 active_required: true
 inputs:

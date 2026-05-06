@@ -1,6 +1,12 @@
 # recon-deep — comprehensive passive reconnaissance chain.
 # Enumerates subdomains from multiple sources, resolves DNS,
 # probes HTTP, and runs subscope for deep subdomain analysis.
+#
+# Same persistence model as recon-basic: each step's `parser:`
+# names a registered parser that converts stdout into graph
+# mutations. Persistence requires Runner.Graph (wired by zoidberg
+# chat-mode); CLI invocations without Neo4j skip persistence
+# silently and the markdown report carries the raw output.
 
 name: recon-deep
 description: "Deep passive recon: multi-source subdomain discovery → DNS → HTTP → subscope"
@@ -11,22 +17,33 @@ steps:
   - id: subfinder
     tool: subfinder
     args: ["-d", "{{target}}", "-silent", "-all"]
+    parser: hostname_list
     timeout: "300s"
 
   - id: dnsx
+    # -json + extended record types so dns_resolver parser captures
+    # CNAME chains, MX/NS infra, and IPv6 alongside A records.
     tool: dnsx
-    args: ["-silent", "-resp", "-a", "-aaaa", "-cname", "-mx", "-ns"]
+    args: ["-silent", "-resp", "-json", "-a", "-aaaa", "-cname", "-mx", "-ns"]
+    parser: dns_resolver
     input_from: subfinder
     timeout: "300s"
 
   - id: httpx
+    # -json + -follow-redirects so http_probe sees the final URL,
+    # tech stack, and any redirect chain via the response object.
     tool: httpx
-    args: ["-silent", "-status-code", "-title", "-tech-detect", "-follow-redirects"]
+    args: ["-silent", "-status-code", "-title", "-tech-detect", "-follow-redirects", "-json"]
+    parser: http_probe
     input_from: subfinder
     timeout: "300s"
 
   - id: subscope
+    # subscope is JSON-only — the parser does not have a plain-text
+    # fallback. Don't add `-text` or similar flags here; subscope's
+    # default output is the JSON the parser expects.
     tool: subscope
     args: ["-t", "{{target}}", "-silent"]
+    parser: subscope_json
     input_from: subfinder
     timeout: "300s"

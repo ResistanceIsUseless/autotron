@@ -1,6 +1,11 @@
 # scan-nuclei — active vulnerability scanning chain.
 # Runs nuclei against a host list provided via stdin.
 # Requires active scanning permission in scope.
+#
+# nuclei_jsonl parser requires `-jsonl` for structured findings;
+# without it nuclei emits human-readable lines and the parser
+# returns no Findings. Severity filter is kept at low+ so noisy
+# `info` findings don't flood the graph.
 
 name: scan-nuclei
 description: "Active scan: nuclei vulnerability scanner against host list"
@@ -10,6 +15,7 @@ active_required: true
 steps:
   - id: nuclei
     tool: nuclei
-    args: ["-silent", "-severity", "low,medium,high,critical", "-stats"]
+    args: ["-silent", "-severity", "low,medium,high,critical", "-jsonl", "-stats"]
+    parser: nuclei_jsonl
     active: true
     timeout: "600s"

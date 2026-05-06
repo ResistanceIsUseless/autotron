@@ -1,6 +1,14 @@
 # recon-basic — passive reconnaissance chain.
 # Discovers subdomains, resolves DNS, and probes HTTP services.
 # All tools are passive (no active scanning required).
+#
+# Each step has a `parser:` so chain output is persisted to Neo4j
+# when Runner.Graph is wired (chat-mode in zoidberg). Removing a
+# `parser:` line drops that step's output on the floor — useful
+# for debug-only steps. The parsers used here all have plain-text
+# fallbacks, but we pass `-json`/structured flags where available
+# for full graph enrichment (TLS certs, tech detection, DNS
+# records, etc.).
 
 name: recon-basic
 description: "Passive recon: subdomain discovery → DNS resolution → HTTP probing"
@@ -11,16 +19,26 @@ steps:
   - id: subfinder
     tool: subfinder
     args: ["-d", "{{target}}", "-silent"]
+    parser: hostname_list
     timeout: "120s"
 
   - id: dnsx
+    # -json so dns_resolver parser sees structured A/AAAA/CNAME records.
+    # Plain `-resp` text is still parsed via the fallback path (one
+    # "host TYPE answer" per line) but skips finer-grained record
+    # type distinction.
     tool: dnsx
-    args: ["-silent", "-resp"]
+    args: ["-silent", "-resp", "-json"]
+    parser: dns_resolver
     input_from: subfinder
     timeout: "120s"
 
   - id: httpx
+    # -json for full http_probe parsing (URL + Service + Technology
+    # + TLS nodes). -tech-detect enriches the per-host JSON with
+    # detected stack so http_probe can emit Technology nodes.
     tool: httpx
-    args: ["-silent", "-status-code", "-title", "-tech-detect"]
+    args: ["-silent", "-status-code", "-title", "-tech-detect", "-json"]
+    parser: http_probe
     input_from: subfinder
     timeout: "180s"
