@@ -7,8 +7,22 @@ import (
 	"io"
 	"net/http"
 	"os/exec"
+	"reflect"
 	"strings"
 )
+
+// isTypedNilReader reports whether r is a non-nil interface wrapping
+// a nil concrete pointer (e.g. (*bytes.Reader)(nil)). Such a value
+// passes `r != nil` but panics when used. Reflection is the only way
+// to detect it from a generic io.Reader.
+func isTypedNilReader(r io.Reader) bool {
+	v := reflect.ValueOf(r)
+	switch v.Kind() {
+	case reflect.Ptr, reflect.Map, reflect.Slice, reflect.Chan, reflect.Func, reflect.Interface:
+		return v.IsNil()
+	}
+	return false
+}
 
 // stepDispatcher routes a step to the appropriate executor based on Tool type.
 // Returns stdout, stderr, exit code, and error.
@@ -28,9 +42,16 @@ func stepDispatcher(ctx context.Context, step Step, expandedArgs []string, stdin
 }
 
 // dispatchExec runs an external command via exec.Command.
+//
+// stdin guard: a typed-nil io.Reader (e.g. (*bytes.Reader)(nil) wrapped
+// in an interface) satisfies `stdin != nil` but panics when exec.Cmd's
+// stdin-copy goroutine calls WriteTo on the nil concrete pointer. We
+// reflect-check for that case and treat it as no stdin. Callers should
+// declare stdin as io.Reader (not a concrete pointer type) to avoid
+// the trap in the first place.
 func dispatchExec(ctx context.Context, tool string, args []string, stdin io.Reader) ([]byte, []byte, int, error) {
 	cmd := exec.CommandContext(ctx, tool, args...)
-	if stdin != nil {
+	if stdin != nil && !isTypedNilReader(stdin) {
 		cmd.Stdin = stdin
 	}
 

@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"os/exec"
 	"regexp"
@@ -314,8 +315,13 @@ func (r *Runner) runStep(ctx context.Context, step Step, stepID, target string, 
 		expandedArgs[i] = expandTemplate(arg, chainData)
 	}
 
-	// Resolve stdin from previous step.
-	var stdin *bytes.Reader
+	// Resolve stdin from previous step. Declared as io.Reader (not
+	// *bytes.Reader) so that the absence of an InputFrom mapping
+	// produces a true nil interface rather than an interface wrapping
+	// a typed-nil *bytes.Reader. The latter passes `if stdin != nil`
+	// in dispatchExec and ends up as cmd.Stdin, where exec.Cmd's
+	// stdin-copy goroutine panics calling WriteTo on the nil pointer.
+	var stdin io.Reader
 	if step.InputFrom != "" {
 		if prev, ok := outputs[step.InputFrom]; ok {
 			stdin = bytes.NewReader(prev)

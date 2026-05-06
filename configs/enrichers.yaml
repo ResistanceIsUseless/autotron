@@ -335,7 +335,7 @@ enrichers:
       timeout: 10m
       retries: 1
     concurrency: 4
-    enabled: true
+    enabled: false # Disabled: webscope intense flow covers crawling, JS analysis, and path bruteforce
 
   - name: gau_historical
     parser: url_list
