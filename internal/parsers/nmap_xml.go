@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/resistanceisuseless/autotron/internal/graph"
+	"github.com/resistanceisuseless/autotron/graph"
 )
 
 // nmapXMLParser handles nmap's -oX XML output across all NSE script variants.

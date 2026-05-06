@@ -9,7 +9,7 @@ import (
 	neturl "net/url"
 	"strings"
 
-	"github.com/resistanceisuseless/autotron/internal/graph"
+	"github.com/resistanceisuseless/autotron/graph"
 )
 
 // httpProbeParser handles HTTP probing tools: httpx, webanalyze.

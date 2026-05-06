@@ -3,7 +3,7 @@ package engine
 import (
 	"testing"
 
-	"github.com/resistanceisuseless/autotron/internal/graph"
+	"github.com/resistanceisuseless/autotron/graph"
 )
 
 func TestResolveChildDepth_UsesExistingChildDepth(t *testing.T) {

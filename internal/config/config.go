@@ -10,7 +10,7 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/resistanceisuseless/autotron/internal/graph"
+	"github.com/resistanceisuseless/autotron/graph"
 	"gopkg.in/yaml.v3"
 )
 

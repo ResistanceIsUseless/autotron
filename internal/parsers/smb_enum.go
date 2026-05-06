@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/resistanceisuseless/autotron/internal/graph"
+	"github.com/resistanceisuseless/autotron/graph"
 )
 
 // smbEnumParser handles SMB enumeration tools: enum4linux-ng, netexec.

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"text/template"
 
-	"github.com/resistanceisuseless/autotron/internal/graph"
+	"github.com/resistanceisuseless/autotron/graph"
 )
 
 // TemplateData is the context passed to text/template for command arg expansion.

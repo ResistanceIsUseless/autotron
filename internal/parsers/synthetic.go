@@ -6,7 +6,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/resistanceisuseless/autotron/internal/graph"
+	"github.com/resistanceisuseless/autotron/graph"
 )
 
 // syntheticTestParser is a fake parser used to verify the dispatch loop

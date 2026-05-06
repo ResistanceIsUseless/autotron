@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	"github.com/resistanceisuseless/autotron/internal/config"
-	"github.com/resistanceisuseless/autotron/internal/graph"
+	"github.com/resistanceisuseless/autotron/graph"
 	pkgscope "github.com/ResistanceIsUseless/zoidberg/pkg/scope"
 )
 

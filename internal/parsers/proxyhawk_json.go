@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/resistanceisuseless/autotron/internal/graph"
+	"github.com/resistanceisuseless/autotron/graph"
 )
 
 // proxyhawkJSONParser handles the custom proxyhawk tool's JSON output.

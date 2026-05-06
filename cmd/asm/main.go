@@ -25,7 +25,7 @@ import (
 	"github.com/ResistanceIsUseless/zoidberg/pkg/audit"
 	"github.com/resistanceisuseless/autotron/internal/config"
 	"github.com/resistanceisuseless/autotron/internal/engine"
-	"github.com/resistanceisuseless/autotron/internal/graph"
+	"github.com/resistanceisuseless/autotron/graph"
 	"github.com/resistanceisuseless/autotron/internal/parsers"
 	"github.com/resistanceisuseless/autotron/internal/webui"
 

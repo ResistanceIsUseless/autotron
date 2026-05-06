@@ -8,7 +8,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/resistanceisuseless/autotron/internal/graph"
+	"github.com/resistanceisuseless/autotron/graph"
 )
 
 // urlListParser handles tools that emit URLs, one per line or as JSON:

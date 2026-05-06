@@ -1,6 +1,12 @@
 # recon-and-scan — end-to-end pipeline: passive recon followed by active scanning.
 # Discovers subdomains, probes HTTP services, then runs nuclei against live hosts.
 # Requires active scanning permission.
+#
+# Each step references a registered parser (internal/parsers) so the
+# Runner can persist nodes/edges/findings to Neo4j when Runner.Graph
+# is configured. Parsers are mandatory now that chain output flows
+# into the graph — drop the `parser:` line if you want a step's
+# output dropped on the floor.
 
 name: recon-and-scan
 description: "Full pipeline: subdomain discovery → HTTP probe → nuclei scan"
@@ -11,17 +17,25 @@ steps:
   - id: subfinder
     tool: subfinder
     args: ["-d", "{{target}}", "-silent", "-all"]
+    parser: hostname_list
     timeout: "300s"
 
   - id: httpx
+    # Plain text output (one URL + status + title per line) so nuclei
+    # can consume the URL prefix from stdin. http_probe parser also
+    # handles plain output (URL extraction only — no TLS / tech
+    # enrichment without -json). Switch to -json + a separate nuclei
+    # input transform if you need full graph enrichment from httpx.
     tool: httpx
-    args: ["-silent", "-status-code", "-title"]
+    args: ["-silent", "-status-code", "-title", "-no-color"]
+    parser: http_probe
     input_from: subfinder
     timeout: "300s"
 
   - id: nuclei
     tool: nuclei
-    args: ["-silent", "-severity", "low,medium,high,critical", "-stats"]
+    args: ["-silent", "-severity", "low,medium,high,critical", "-jsonl", "-stats"]
+    parser: nuclei_jsonl
     input_from: httpx
     active: true
     timeout: "600s"

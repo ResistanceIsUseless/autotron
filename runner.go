@@ -21,6 +21,13 @@ import (
 
 	"github.com/ResistanceIsUseless/zoidberg/pkg/audit"
 	pkgscope "github.com/ResistanceIsUseless/zoidberg/pkg/scope"
+	"github.com/resistanceisuseless/autotron/graph"
+	"github.com/resistanceisuseless/autotron/internal/parsers"
+	// Side-effect import: registers every parser at init time so
+	// chain steps can reference them by name. Without this the
+	// registry is empty and Step.Parser lookups fail with
+	// "parser not registered".
+	_ "github.com/resistanceisuseless/autotron/internal/parsers/register"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -36,6 +43,15 @@ type Step struct {
 	If               string            `yaml:"if"`                // conditional: Go template evaluated as boolean
 	Capture          map[string]string `yaml:"capture"`           // regex extraction rules from stdout
 	RequiresApproval bool              `yaml:"requires_approval"` // parsed now, enforced in Phase 2c
+	// Parser is the registered parser name (matches `parser:` in
+	// enrichers.yaml — see internal/parsers/register/) that converts
+	// this step's stdout into graph nodes/edges/findings. Empty
+	// disables persistence for the step. Persistence also requires
+	// Runner.Graph to be non-nil; otherwise the parser hint is logged
+	// but ignored. The trigger node is the chain's seed target,
+	// modeled as a Domain node when target looks like a hostname,
+	// otherwise IP/URL/etc. (see runStep).
+	Parser string `yaml:"parser"`
 }
 
 // Chain is an ordered DAG of Steps.
@@ -91,10 +107,25 @@ type ApprovalFunc func(ctx context.Context, stepID, tool string, args []string, 
 // Runner executes a Chain. Validates scope via zoidberg/pkg/scope.
 // Emits audit events via zoidberg/pkg/audit.
 type Runner struct {
-	Scope       *pkgscope.Scope
-	AuditLog    *audit.Logger
-	Logger      *slog.Logger
-	ApprovalFn  ApprovalFunc // called for steps with requires_approval: true
+	Scope      *pkgscope.Scope
+	AuditLog   *audit.Logger
+	Logger     *slog.Logger
+	ApprovalFn ApprovalFunc // called for steps with requires_approval: true
+	// Graph is an optional Neo4j client used to persist parsed step
+	// output. When nil, steps execute normally but their parsed
+	// nodes/edges/findings are dropped on the floor — useful for
+	// dry-runs and CLI invocations without a graph backend. When
+	// non-nil, every step with a Parser field set has its stdout/
+	// stderr fed through the named parser and the resulting graph
+	// mutations are upserted before the next step runs. ScanRunID
+	// (below) tags every node so chains can be correlated.
+	Graph *graph.Client
+	// ScanRunID is the value written to ScanRunID property on every
+	// node/finding produced by this run. When empty, RunSimple
+	// generates one (chain name + nanosecond timestamp). Set
+	// explicitly when zoidberg's session ID should be reused so
+	// chain output joins to the session row.
+	ScanRunID string
 }
 
 // RunSimple executes a chain with no named inputs (Phase 1 API).
@@ -375,6 +406,18 @@ func (r *Runner) runStep(ctx context.Context, step Step, stepID, target string, 
 	}
 	chainData.Steps[stepID] = so
 
+	// Persist parser output to Neo4j when wired. Best-effort: parse
+	// errors and graph errors are logged at warn but don't fail the
+	// step (the chain output is still useful, the user just won't be
+	// able to query it via graph). Skipped when:
+	//   - step.Parser is empty (the chain didn't ask to persist)
+	//   - r.Graph is nil (no Neo4j configured)
+	//   - the step exited non-zero AND produced no stdout (nothing
+	//     useful to parse — preserve stderr for the operator instead)
+	if step.Parser != "" && r.Graph != nil && (sr.ExitCode == 0 || len(sr.Stdout) > 0) {
+		r.persistStepOutput(ctx, step, sr, target)
+	}
+
 	// Best-effort audit logging.
 	if r.AuditLog != nil {
 		exitCode := sr.ExitCode
@@ -433,4 +476,84 @@ func errorAs(err error, target **exec.ExitError) bool {
 		return true
 	}
 	return false
+}
+
+// persistStepOutput runs the step's stdout/stderr through the named
+// parser and upserts the resulting nodes/edges/findings into Neo4j.
+// All errors are logged at warn and swallowed — chain progress must
+// not block on Neo4j hiccups, and the markdown report still has the
+// raw output for the operator. Called only when r.Graph != nil and
+// step.Parser != "" (see runStep).
+//
+// The trigger node represents the chain's seed target. Heuristic:
+// any string that looks like a hostname is modeled as Domain;
+// IP/URL/etc. fall through as Domain too because all chain seeds in
+// practice are domains today. When/if chains seed on URLs or IPs,
+// extend with type detection.
+func (r *Runner) persistStepOutput(ctx context.Context, step Step, sr StepResult, target string) {
+	log := r.logger().With("step", step.ID, "tool", step.Tool, "parser", step.Parser)
+
+	parser, err := parsers.Get(step.Parser)
+	if err != nil {
+		log.Warn("persist: parser lookup failed; skipping", "error", err)
+		return
+	}
+
+	trigger := graph.Node{
+		Type:       graph.NodeDomain,
+		PrimaryKey: strings.ToLower(strings.TrimSpace(target)),
+		Props: map[string]any{
+			"fqdn":        strings.ToLower(strings.TrimSpace(target)),
+			"scan_run_id": r.ScanRunID,
+		},
+	}
+
+	result, err := parser.Parse(ctx, trigger,
+		bytes.NewReader(sr.Stdout), bytes.NewReader(sr.Stderr))
+	if err != nil {
+		log.Warn("persist: parse failed; skipping persist for this step",
+			"error", err, "stdout_bytes", len(sr.Stdout))
+		return
+	}
+
+	// Tag everything with ScanRunID so chain output is correlatable.
+	for i := range result.Nodes {
+		if result.Nodes[i].Props == nil {
+			result.Nodes[i].Props = map[string]any{}
+		}
+		if r.ScanRunID != "" {
+			result.Nodes[i].Props["scan_run_id"] = r.ScanRunID
+		}
+	}
+
+	var nodeErrs, edgeErrs, findingErrs int
+	for _, n := range result.Nodes {
+		if _, err := r.Graph.UpsertNode(ctx, n); err != nil {
+			nodeErrs++
+			log.Warn("persist: UpsertNode failed",
+				"node_type", n.Type, "key", n.PrimaryKey, "error", err)
+		}
+	}
+	for _, e := range result.Edges {
+		if err := r.Graph.UpsertEdge(ctx, e); err != nil {
+			edgeErrs++
+			log.Warn("persist: UpsertEdge failed",
+				"edge", e.Type, "from", e.FromKey, "to", e.ToKey, "error", err)
+		}
+	}
+	for _, f := range result.Findings {
+		// Findings need a parent node. When the parser doesn't supply
+		// one (chain-mode parsers don't always), root at the trigger
+		// Domain so the finding is reachable from the seed.
+		if err := r.Graph.UpsertFinding(ctx, f, trigger.Type, trigger.PrimaryKey); err != nil {
+			findingErrs++
+			log.Warn("persist: UpsertFinding failed",
+				"finding", f.ID, "type", f.Type, "error", err)
+		}
+	}
+
+	log.Info("persist: step output written to graph",
+		"nodes", len(result.Nodes), "node_errs", nodeErrs,
+		"edges", len(result.Edges), "edge_errs", edgeErrs,
+		"findings", len(result.Findings), "finding_errs", findingErrs)
 }

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/resistanceisuseless/autotron/internal/graph"
+	"github.com/resistanceisuseless/autotron/graph"
 )
 
 // tlsAuditParser handles TLS certificate and cipher audit tools:

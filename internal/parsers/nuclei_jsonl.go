@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/resistanceisuseless/autotron/internal/graph"
+	"github.com/resistanceisuseless/autotron/graph"
 )
 
 // nucleiJSONLParser handles nuclei JSONL output across all template variants:

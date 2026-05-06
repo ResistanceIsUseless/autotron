@@ -7,7 +7,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/resistanceisuseless/autotron/internal/graph"
+	"github.com/resistanceisuseless/autotron/graph"
 )
 
 // screenshotParser handles screenshot tools: gowitness.

@@ -10,7 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/resistanceisuseless/autotron/internal/config"
-	"github.com/resistanceisuseless/autotron/internal/graph"
+	"github.com/resistanceisuseless/autotron/graph"
 	"github.com/resistanceisuseless/autotron/internal/parsers"
 	"github.com/resistanceisuseless/autotron/internal/runner"
 	"github.com/ResistanceIsUseless/zoidberg/pkg/audit"

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/resistanceisuseless/autotron/internal/graph"
+	"github.com/resistanceisuseless/autotron/graph"
 )
 
 // webscopeJSONLParser handles the custom webscope tool's streaming JSONL output.

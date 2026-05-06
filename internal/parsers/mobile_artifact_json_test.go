@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/resistanceisuseless/autotron/internal/graph"
+	"github.com/resistanceisuseless/autotron/graph"
 )
 
 func TestMobileArtifactJSONParser_SuccessAndMalformedAndEmpty(t *testing.T) {

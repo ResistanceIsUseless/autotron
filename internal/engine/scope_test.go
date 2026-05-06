@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/resistanceisuseless/autotron/internal/config"
-	"github.com/resistanceisuseless/autotron/internal/graph"
+	"github.com/resistanceisuseless/autotron/graph"
 )
 
 func TestShouldEnrichURLHostInScope(t *testing.T) {

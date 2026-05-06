@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/resistanceisuseless/autotron/internal/graph"
+	"github.com/resistanceisuseless/autotron/graph"
 )
 
 // ipintelJSONParser handles the custom ipintel tool's JSON output.

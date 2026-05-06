@@ -6,7 +6,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/resistanceisuseless/autotron/internal/graph"
+	"github.com/resistanceisuseless/autotron/graph"
 )
 
 // hostnameListParser handles tools that emit one hostname per line:

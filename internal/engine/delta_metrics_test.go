@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/resistanceisuseless/autotron/internal/graph"
+	"github.com/resistanceisuseless/autotron/graph"
 )
 
 func TestRunMetricsSummaryAndWrite(t *testing.T) {

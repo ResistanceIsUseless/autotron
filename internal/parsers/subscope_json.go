@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/resistanceisuseless/autotron/internal/graph"
+	"github.com/resistanceisuseless/autotron/graph"
 )
 
 // subscopeJSONParser handles the custom subscope tool's JSON output.

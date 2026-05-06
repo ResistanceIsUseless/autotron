@@ -8,7 +8,7 @@ import (
 	"net"
 	"strings"
 
-	"github.com/resistanceisuseless/autotron/internal/graph"
+	"github.com/resistanceisuseless/autotron/graph"
 )
 
 // dnsResolverParser handles tools that resolve hostnames to IPs and return

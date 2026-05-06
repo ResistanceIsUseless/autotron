@@ -7,7 +7,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/resistanceisuseless/autotron/internal/graph"
+	"github.com/resistanceisuseless/autotron/graph"
 )
 
 // paramDiscoveryParser handles parameter discovery tools: arjun, linkfinder.

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/resistanceisuseless/autotron/internal/graph"
+	"github.com/resistanceisuseless/autotron/graph"
 )
 
 func TestWebscopeJSONParser(t *testing.T) {

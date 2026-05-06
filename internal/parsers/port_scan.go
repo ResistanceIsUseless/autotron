@@ -8,7 +8,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/resistanceisuseless/autotron/internal/graph"
+	"github.com/resistanceisuseless/autotron/graph"
 )
 
 // portScanParser handles tools that discover open ports:

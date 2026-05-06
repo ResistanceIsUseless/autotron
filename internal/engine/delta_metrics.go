@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/resistanceisuseless/autotron/internal/graph"
+	"github.com/resistanceisuseless/autotron/graph"
 )
 
 type deltaSummary struct {

@@ -14,7 +14,7 @@ import (
 	"io"
 	"sync"
 
-	"github.com/resistanceisuseless/autotron/internal/graph"
+	"github.com/resistanceisuseless/autotron/graph"
 )
 
 // ErrNotImplemented is returned by stub parsers that aren't wired up yet.
