@@ -50,7 +50,11 @@ func stepDispatcher(ctx context.Context, step Step, expandedArgs []string, stdin
 // declare stdin as io.Reader (not a concrete pointer type) to avoid
 // the trap in the first place.
 func dispatchExec(ctx context.Context, tool string, args []string, stdin io.Reader) ([]byte, []byte, int, error) {
-	cmd := exec.CommandContext(ctx, tool, args...)
+	// Resolve PD tool name conflicts (e.g. python-httpx shadowing PD's
+	// httpx). Pass-through for non-PD tools and when no resolution is
+	// available — see tool_resolver.go for the full policy.
+	resolved := resolveTool(ctx, tool)
+	cmd := exec.CommandContext(ctx, resolved, args...)
 	if stdin != nil && !isTypedNilReader(stdin) {
 		cmd.Stdin = stdin
 	}
