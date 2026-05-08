@@ -377,6 +377,23 @@ func (r *Runner) runStep(ctx context.Context, step Step, stepID, target string, 
 	sr.ExitCode = exitCode
 	sr.Err = runErr
 
+	// Surface step-context timeout explicitly. Without this annotation
+	// a timed-out exec just shows up as `exit=-1` plus whatever partial
+	// stderr the tool flushed before SIGKILL — leaves operators
+	// guessing whether the tool crashed, was misconfigured, or simply
+	// ran out of clock. Appending a marker line keeps the audit log,
+	// the LLM summarizer, and the markdown formatter all telling the
+	// same story.
+	//
+	// Only annotate when the step's own deadline fired (DeadlineExceeded
+	// on stepCtx) — parent-cancellation propagated from the chain ctx
+	// is reported elsewhere and we don't want to double-blame the step
+	// for an upstream cancel.
+	if stepCtx.Err() == context.DeadlineExceeded {
+		marker := []byte(fmt.Sprintf("\n[autotron] step timeout (%s) exceeded — process killed; output above is partial\n", step.Timeout))
+		sr.Stderr = append(sr.Stderr, marker...)
+	}
+
 	// Capture extraction: apply regex patterns to stdout.
 	if len(step.Capture) > 0 {
 		sr.Captured = make(map[string]string)

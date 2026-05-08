@@ -21,20 +21,51 @@ steps:
     timeout: "300s"
 
   - id: httpx
-    # Plain text output (one URL + status + title per line) so nuclei
-    # can consume the URL prefix from stdin. http_probe parser also
-    # handles plain output (URL extraction only — no TLS / tech
-    # enrichment without -json). Switch to -json + a separate nuclei
-    # input transform if you need full graph enrichment from httpx.
+    # IMPORTANT: keep httpx output to bare URLs (one per line) because
+    # nuclei reads this step's stdout from stdin and chokes on
+    # decorated lines like `https://host [200] [title]` — it tries to
+    # parse the bracketed extras as part of the URL and emits one
+    # error per target, which on a real domain produces thousands of
+    # spurious errors and burns the nuclei step's timeout to no value.
+    #
+    # Trade-off: the http_probe parser only sees URLs (no Service/
+    # Technology/TLS enrichment) since we're not passing -json or
+    # -tech-detect. If you need full graph enrichment from httpx,
+    # split into two httpx steps (one -json for the parser, one bare
+    # for nuclei input) or teach the runner to pipe the parser-
+    # extracted URL list between steps.
     tool: httpx
-    args: ["-silent", "-status-code", "-title", "-no-color"]
+    args: ["-silent", "-no-color"]
     parser: http_probe
     input_from: subfinder
     timeout: "300s"
 
   - id: nuclei
+    # Defaults tuned for chat-mode runs:
+    #   -severity medium,high,critical drops `info`/`low` (templates
+    #     marked low are mostly tech detection noise; medium+ catches
+    #     real findings without flooding the graph with 6000+ matches)
+    #   -rate-limit 150 -c 25 caps RPS so we don't trip WAFs and so a
+    #     slow target doesn't starve template throughput
+    #   -timeout 10 sets per-template timeout so one hung host can't
+    #     stall the whole step toward the 600s budget
+    #   -stats-interval 30 throttles the JSON stats banner that was
+    #     filling 19 KB of stderr per run
     tool: nuclei
-    args: ["-silent", "-severity", "low,medium,high,critical", "-jsonl", "-stats"]
+    args:
+      - "-silent"
+      - "-severity"
+      - "medium,high,critical"
+      - "-jsonl"
+      - "-stats"
+      - "-stats-interval"
+      - "30"
+      - "-rate-limit"
+      - "150"
+      - "-c"
+      - "25"
+      - "-timeout"
+      - "10"
     parser: nuclei_jsonl
     input_from: httpx
     active: true

@@ -4,8 +4,14 @@
 #
 # nuclei_jsonl parser requires `-jsonl` for structured findings;
 # without it nuclei emits human-readable lines and the parser
-# returns no Findings. Severity filter is kept at low+ so noisy
-# `info` findings don't flood the graph.
+# returns no Findings. Defaults below are tuned for interactive
+# chat runs — if invoked from a long-running scheduled scan you
+# can drop the rate limits and broaden severity.
+#
+# Important caller contract: nuclei reads targets from stdin (one
+# URL per line). If piping from httpx upstream, ensure httpx is
+# emitting bare URLs only (no -status-code / -title decorators)
+# or nuclei will error per-target trying to parse the brackets.
 
 name: scan-nuclei
 description: "Active scan: nuclei vulnerability scanner against host list"
@@ -14,8 +20,24 @@ active_required: true
 
 steps:
   - id: nuclei
+    # See recon-and-scan.yaml nuclei step for the rationale behind
+    # each flag (severity floor, rate limits, per-template timeout,
+    # stats throttling).
     tool: nuclei
-    args: ["-silent", "-severity", "low,medium,high,critical", "-jsonl", "-stats"]
+    args:
+      - "-silent"
+      - "-severity"
+      - "medium,high,critical"
+      - "-jsonl"
+      - "-stats"
+      - "-stats-interval"
+      - "30"
+      - "-rate-limit"
+      - "150"
+      - "-c"
+      - "25"
+      - "-timeout"
+      - "10"
     parser: nuclei_jsonl
     active: true
     timeout: "600s"
