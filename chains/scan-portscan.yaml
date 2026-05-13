@@ -1,0 +1,48 @@
+# scan-portscan — TCP port discovery via naabu.
+# Accepts host, hostname-list, or CIDR targets. SYN scanning requires
+# root on Linux/macOS; naabu auto-falls-back to CONNECT (full TCP
+# handshake) when not privileged, which is slower but works without
+# sudo. Mark as active_required: true so the scope guard refuses to
+# run this outside an authorized engagement.
+#
+# Default port list is naabu's `-top-ports 100` — covers the common
+# attack surface (web, ssh, smb, rdp, db, mgmt UIs) without scanning
+# all 65535. To go wider, change `top-ports` to `1000` or pass an
+# explicit `-p` range from a wrapping chain.
+#
+# Output: `-json` for the port_scan parser, which creates IP and
+# Service nodes plus HAS_SERVICE edges, and infers product/tls from
+# well-known port numbers so downstream enrichers (httpx_probe,
+# nmap_smb, tlsx_cert, etc.) can trigger.
+#
+# Rate limits tuned for cooperative targets: -rate 1000 packets/sec
+# is well below naabu's default 1000 and below typical IDS thresholds.
+# -c 25 concurrency keeps the network footprint modest. For internal
+# pentests against responsive infra you can safely raise both.
+
+name: scan-portscan
+description: "Active port discovery: naabu TCP scan against host/CIDR target"
+scope_required: true
+active_required: true
+
+steps:
+  - id: naabu
+    tool: naabu
+    args:
+      - "-host"
+      - "{{target}}"
+      - "-top-ports"
+      - "100"
+      - "-json"
+      - "-silent"
+      - "-rate"
+      - "1000"
+      - "-c"
+      - "25"
+      - "-retries"
+      - "1"
+      - "-timeout"
+      - "1000"  # ms per probe
+    parser: port_scan
+    active: true
+    timeout: "600s"
