@@ -24,7 +24,17 @@ type Client struct {
 var asAliasPattern = regexp.MustCompile(`(?i)^(.+)\s+AS\s+([A-Za-z_][A-Za-z0-9_]*)$`)
 
 // NewClient creates a graph client and verifies connectivity.
+//
+// logger is used both for connectivity-success logging here and stored
+// on the Client for use by every subsequent operation. A nil logger
+// is tolerated (falls back to slog.Default) so callers that don't run
+// a structured logger — short-lived CLI tools, test harnesses,
+// post-engagement readers like zoidberg's findings summarizer — can
+// pass nil without crashing every Client method that logs.
 func NewClient(ctx context.Context, uri, username, password string, logger *slog.Logger) (*Client, error) {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	driver, err := neo4j.NewDriverWithContext(uri, neo4j.BasicAuth(username, password, ""))
 	if err != nil {
 		return nil, fmt.Errorf("neo4j driver: %w", err)
@@ -61,7 +71,11 @@ func (c *Client) InitSchema(ctx context.Context) error {
 
 	stmts := append(Constraints(), Indexes()...)
 	for _, stmt := range stmts {
-		if _, err := session.Run(ctx, stmt, nil); err != nil {
+		result, err := session.Run(ctx, stmt, nil)
+		if err != nil {
+			return fmt.Errorf("schema init %q: %w", stmt, err)
+		}
+		if _, err := result.Consume(ctx); err != nil {
 			return fmt.Errorf("schema init %q: %w", stmt, err)
 		}
 	}
@@ -650,7 +664,9 @@ func (c *Client) HasInScopeAncestor(ctx context.Context, fqdn string) (bool, err
 	session := c.driver.NewSession(ctx, neo4j.SessionConfig{AccessMode: neo4j.AccessModeRead})
 	defer session.Close(ctx)
 
-	cypher := `MATCH (s:Subdomain {in_scope: true})-[:CNAME*1..10]->(t:Subdomain {fqdn: $fqdn})
+	cypher := `MATCH (s:Subdomain {in_scope: true})
+	           WHERE coalesce(s.scope_origin, 'direct') <> 'cname'
+	           MATCH (s)-[:CNAME*1..10]->(t:Subdomain {fqdn: $fqdn})
 	           RETURN count(s) > 0 AS has_ancestor`
 
 	result, err := session.Run(ctx, cypher, map[string]any{"fqdn": fqdn})
@@ -661,10 +677,51 @@ func (c *Client) HasInScopeAncestor(ctx context.Context, fqdn string) (bool, err
 	if result.Next(ctx) {
 		val, _ := result.Record().Get("has_ancestor")
 		if b, ok := val.(bool); ok {
+			if _, err := result.Consume(ctx); err != nil {
+				return false, fmt.Errorf("has in-scope ancestor %q: %w", fqdn, err)
+			}
 			return b, nil
 		}
 	}
+	if err := result.Err(); err != nil {
+		return false, fmt.Errorf("has in-scope ancestor %q: %w", fqdn, err)
+	}
 	return false, nil
+}
+
+// MarkInScopeViaCNAME sets in_scope only when the asset's hostname is
+// reachable through a CNAME chain from an in-scope subdomain.
+func (c *Client) MarkInScopeViaCNAME(ctx context.Context, nodeType NodeType, nodeKey, fqdn string) (bool, error) {
+	session := c.driver.NewSession(ctx, neo4j.SessionConfig{AccessMode: neo4j.AccessModeWrite})
+	defer session.Close(ctx)
+
+	pkField := PrimaryKeyField(nodeType)
+	cypher := fmt.Sprintf(
+		`MATCH (n:%s {%s: $key})
+		 OPTIONAL MATCH (s:Subdomain {in_scope: true})-[:CNAME*1..10]->(t:Subdomain {fqdn: $fqdn})
+		 WHERE coalesce(s.scope_origin, 'direct') <> 'cname'
+		 WITH n, count(s) > 0 AS has_ancestor
+		 FOREACH (_ IN CASE WHEN has_ancestor THEN [1] ELSE [] END | SET n.in_scope = true, n.scope_origin = 'cname')
+		 RETURN has_ancestor AS marked`,
+		nodeType, pkField,
+	)
+	result, err := session.Run(ctx, cypher, map[string]any{"key": nodeKey, "fqdn": fqdn})
+	if err != nil {
+		return false, fmt.Errorf("mark CNAME-derived scope for %s(%s): %w", nodeType, nodeKey, err)
+	}
+	if !result.Next(ctx) {
+		if err := result.Err(); err != nil {
+			return false, fmt.Errorf("mark CNAME-derived scope for %s(%s): %w", nodeType, nodeKey, err)
+		}
+		return false, nil
+	}
+	record := result.Record()
+	marked, _ := record.Get("marked")
+	if _, err := result.Consume(ctx); err != nil {
+		return false, fmt.Errorf("mark CNAME-derived scope for %s(%s): %w", nodeType, nodeKey, err)
+	}
+	value, _ := marked.(bool)
+	return value, nil
 }
 
 // AddDomain creates a Domain node for manual enrichment (no scan run required).

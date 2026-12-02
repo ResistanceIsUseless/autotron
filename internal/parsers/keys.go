@@ -8,7 +8,7 @@ import (
 func technologyID(name, version string) string {
 	n := strings.ToLower(strings.TrimSpace(name))
 	v := strings.ToLower(strings.TrimSpace(version))
-	return fmt.Sprintf("%s|%s", n, v)
+	return fmt.Sprintf("%s|%s", escapeKeyPart(n), escapeKeyPart(v))
 }
 
 func endpointID(baseURL, method, path string) string {
@@ -18,13 +18,13 @@ func endpointID(baseURL, method, path string) string {
 	if m == "" {
 		m = "GET"
 	}
-	return fmt.Sprintf("%s|%s|%s", u, m, p)
+	return fmt.Sprintf("%s|%s|%s", escapeKeyPart(u), escapeKeyPart(m), escapeKeyPart(p))
 }
 
 func formID(url, action string) string {
 	u := strings.TrimSpace(url)
 	a := strings.TrimSpace(action)
-	return fmt.Sprintf("%s|%s", u, a)
+	return fmt.Sprintf("%s|%s", escapeKeyPart(u), escapeKeyPart(a))
 }
 
 func jsFileID(url, sha256 string) string {
@@ -33,5 +33,9 @@ func jsFileID(url, sha256 string) string {
 	if h == "" {
 		h = "unknown"
 	}
-	return fmt.Sprintf("%s|%s", u, h)
+	return fmt.Sprintf("%s|%s", escapeKeyPart(u), escapeKeyPart(h))
+}
+
+func escapeKeyPart(s string) string {
+	return strings.NewReplacer("%", "%25", "|", "%7C").Replace(s)
 }

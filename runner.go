@@ -43,6 +43,15 @@ type Step struct {
 	If               string            `yaml:"if"`                // conditional: Go template evaluated as boolean
 	Capture          map[string]string `yaml:"capture"`           // regex extraction rules from stdout
 	RequiresApproval bool              `yaml:"requires_approval"` // parsed now, enforced in Phase 2c
+	// CaptureFindings maps capture-name to a graph.Finding spec. After
+	// Capture extracts values, every entry here whose corresponding
+	// capture produced a non-empty value (and optionally passed the
+	// spec's WhenMatches regex) is upserted as a Finding via the
+	// graph client. Lets technique-* chains (which use tool: http
+	// and have no parser) feed structured findings into Neo4j so
+	// downstream Tier-3 re-evaluation can react to them. See
+	// capture_finding.go for the full design rationale.
+	CaptureFindings map[string]CaptureFinding `yaml:"capture_findings,omitempty"`
 	// Parser is the registered parser name (matches `parser:` in
 	// enrichers.yaml — see internal/parsers/register/) that converts
 	// this step's stdout into graph nodes/edges/findings. Empty
@@ -60,7 +69,7 @@ type Chain struct {
 	Description    string            `yaml:"description"`
 	ScopeRequired  bool              `yaml:"scope_required"`
 	ActiveRequired bool              `yaml:"active_required"`
-	Inputs         map[string]string `yaml:"inputs"`   // named parameters (key=name, value=description)
+	Inputs         map[string]string `yaml:"inputs"` // named parameters (key=name, value=description)
 	Steps          []Step            `yaml:"steps"`
 }
 
@@ -143,8 +152,10 @@ func (r *Runner) Run(ctx context.Context, c Chain, target string, inputs map[str
 	result := Result{Chain: c.Name, Target: target}
 	log := r.logger()
 
-	// Validate scope if required.
-	if c.ScopeRequired && r.Scope != nil {
+	if c.ScopeRequired || c.ActiveRequired {
+		if r.Scope == nil {
+			return result, fmt.Errorf("chain %q requires scope validation but no scope is configured", c.Name)
+		}
 		if c.ActiveRequired {
 			if err := r.Scope.RequiresActive(ctx, target); err != nil {
 				return result, fmt.Errorf("scope check failed: %w", err)
@@ -153,6 +164,14 @@ func (r *Runner) Run(ctx context.Context, c Chain, target string, inputs map[str
 			if err := r.Scope.ValidateTarget(ctx, target); err != nil {
 				return result, fmt.Errorf("scope check failed: %w", err)
 			}
+		}
+	}
+	for _, step := range c.Steps {
+		if step.Active && r.Scope == nil {
+			return result, fmt.Errorf("active step %q requires scope validation but no scope is configured", stepIDOrDefault(step, indexOf(step, c.Steps)))
+		}
+		if step.RequiresApproval && r.ApprovalFn == nil {
+			return result, fmt.Errorf("step %q requires approval but no approval handler is configured", stepIDOrDefault(step, indexOf(step, c.Steps)))
 		}
 	}
 
@@ -226,7 +245,22 @@ func (r *Runner) Run(ctx context.Context, c Chain, target string, inputs map[str
 				"step", stepID, "tool", step.Tool,
 				"exit_code", sr.ExitCode, "duration", sr.Duration,
 				"bytes_out", len(sr.Stdout),
+				"bytes_err", len(sr.Stderr),
 			)
+			// When stdout is empty but the step ran for a meaningful
+			// duration, surface the tail of stderr so operators can
+			// see WHY nothing was written (template misses, deadline
+			// kill, auth failures, etc.). Capped at 2KB so a chatty
+			// tool can't flood logs.
+			if len(sr.Stdout) == 0 && len(sr.Stderr) > 0 && sr.Duration > 5*time.Second {
+				tail := sr.Stderr
+				if len(tail) > 2048 {
+					tail = tail[len(tail)-2048:]
+				}
+				log.Info("step stderr tail (stdout was empty)",
+					"step", stepID, "tool", step.Tool,
+					"stderr_tail", string(tail))
+			}
 		} else {
 			// Parallel batch — fan out with errgroup.
 			g, gctx := errgroup.WithContext(ctx)
@@ -272,7 +306,17 @@ func (r *Runner) Run(ctx context.Context, c Chain, target string, inputs map[str
 						"step", stepID, "tool", step.Tool,
 						"exit_code", sr.ExitCode, "duration", sr.Duration,
 						"bytes_out", len(sr.Stdout),
+						"bytes_err", len(sr.Stderr),
 					)
+					if len(sr.Stdout) == 0 && len(sr.Stderr) > 0 && sr.Duration > 5*time.Second {
+						tail := sr.Stderr
+						if len(tail) > 2048 {
+							tail = tail[len(tail)-2048:]
+						}
+						log.Info("step stderr tail (stdout was empty)",
+							"step", stepID, "tool", step.Tool,
+							"stderr_tail", string(tail))
+					}
 					return nil
 				})
 			}
@@ -355,6 +399,27 @@ func (r *Runner) runStep(ctx context.Context, step Step, stepID, target string, 
 	var stdin io.Reader
 	if step.InputFrom != "" {
 		if prev, ok := outputs[step.InputFrom]; ok {
+			// Empty-input guard: if the upstream step produced
+			// zero bytes (because it crashed, was killed pre-
+			// flush, or genuinely had no work), running this
+			// step with empty stdin produces a silent zero-
+			// host no-op that looks identical to success in
+			// the log — exactly the failure mode that hit the
+			// cbord.com run when katana SIGSEGV'd: both
+			// downstream nuclei steps "completed" in 6-15s
+			// scanning 0 hosts.
+			//
+			// Skipping is safer than running: we emit a clear
+			// failure that the dispatcher and any operator
+			// log scraper can see, instead of a green-light
+			// completion that hides the upstream failure.
+			if len(prev) == 0 {
+				sr.Duration = time.Since(start)
+				sr.ExitCode = -1
+				sr.Err = fmt.Errorf("upstream %q produced zero bytes — skipping to avoid silent no-op", step.InputFrom)
+				sr.Stderr = []byte(fmt.Sprintf("[autotron] step %q: %s\n", step.ID, sr.Err))
+				return sr
+			}
 			stdin = bytes.NewReader(prev)
 		}
 	}
@@ -435,6 +500,19 @@ func (r *Runner) runStep(ctx context.Context, step Step, stepID, target string, 
 		r.persistStepOutput(ctx, step, sr, target)
 	}
 
+	// Capture-derived findings: chains with `capture_findings:` get
+	// Finding nodes upserted directly from regex captures, even when
+	// the step has no parser. This is the only persistence path for
+	// technique-* chains using tool: http — see capture_finding.go
+	// for the design and the Tier-3 re-evaluation motivation. Same
+	// fail-open posture as the parser path; uses a detached ctx
+	// internally to avoid the parallel-errgroup cancel trap.
+	if len(step.CaptureFindings) > 0 && r.Graph != nil {
+		cfCtx, cfCancel := context.WithTimeout(context.Background(), 60*time.Second)
+		r.emitCaptureFindings(cfCtx, step, sr, target)
+		cfCancel()
+	}
+
 	// Best-effort audit logging.
 	if r.AuditLog != nil {
 		exitCode := sr.ExitCode
@@ -509,6 +587,23 @@ func errorAs(err error, target **exec.ExitError) bool {
 // extend with type detection.
 func (r *Runner) persistStepOutput(ctx context.Context, step Step, sr StepResult, target string) {
 	log := r.logger().With("step", step.ID, "tool", step.Tool, "parser", step.Parser)
+
+	// Detach from the caller's ctx. Persist runs after the step's
+	// process has already exited and its stdout is fully captured —
+	// it must not be aborted by a sibling parallel step's failure
+	// (errgroup cancels the shared ctx) or by the chain ctx winding
+	// down. Symptom of the old behavior: hundreds of
+	// "ConnectivityError: dial tcp: lookup localhost: operation was
+	// canceled" warns when one parallel step finished slightly
+	// before another with sr.Err != nil — the surviving step's
+	// in-flight Neo4j upserts all died mid-batch. We use a fresh
+	// background ctx with a generous deadline (a 500-node batch
+	// against local Neo4j completes in <2s; 60s is overkill but
+	// cheap insurance against transient Bolt blips).
+	persistCtx, persistCancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer persistCancel()
+	_ = ctx // intentionally retained in signature for future audit/log correlation
+	ctx = persistCtx
 
 	parser, err := parsers.Get(step.Parser)
 	if err != nil {

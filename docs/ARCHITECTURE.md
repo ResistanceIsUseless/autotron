@@ -73,11 +73,25 @@ Autotron imports three exported packages from `github.com/ResistanceIsUseless/zo
 
 Autotron validates scope at two layers:
 
-1. **Chain level** (`runner.go`): `Runner.Run()` validates the target against `pkg/scope.Scope` before any steps execute. If `chain.ScopeRequired` is true and the target is out of scope, the chain aborts.
+1. **Chain level** (`runner.go`): `Runner.Run()` validates the target against `pkg/scope.Scope` before any steps execute. Required scope or active checks fail closed if no scope is configured; out-of-scope targets abort before any steps run.
 
-2. **ASM engine level** (`internal/engine/scope.go`): `ScopeValidator` wraps `pkg/scope.Scope` with node-oriented matching. When a canonical scope file is configured, domain and CIDR checks delegate to `pkg/scope.ValidateTarget()`. ASN matching and IP-direct-HTTP control remain autotron-specific.
+2. **ASM engine level** (`internal/engine/scope.go`): `ScopeValidator` wraps `pkg/scope.Scope` with node-oriented matching. Services and URL-bearing nodes are checked against their own hostname rather than blindly inheriting parent scope. CNAME scope inheritance is allowed only after graph ancestry validation; IP URLs additionally require both IP-direct HTTP permission and explicit IP scope.
+
+Steps requiring operator approval fail closed when no approval handler is configured.
 
 **Scope is defense-in-depth.** Double-validation (autotron checks scope, fieldkit-mcp checks again when invoked via MCP) is acceptable — the cost is negligible.
+
+The solver validator mapping is:
+
+| Finding class | Chain |
+|---------------|-------|
+| `xss` | `validate-xss.yaml` |
+| `sqli` | `validate-sqli.yaml` |
+| `ssrf` | `validate-ssrf.yaml` |
+| `rce` | `validate-rce.yaml` |
+| `idor` | `validate-idor.yaml` |
+
+These chain names mirror the `classToChain` integration in zoidberg. Keep both mappings aligned; Autotron tests that each mapped chain exists and requires active scope authorization.
 
 ### 4.2 Audit integration
 

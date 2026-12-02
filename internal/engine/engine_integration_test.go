@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/resistanceisuseless/autotron/internal/config"
 	"github.com/resistanceisuseless/autotron/graph"
+	"github.com/resistanceisuseless/autotron/internal/config"
 )
 
 func TestEngineIntegration_SeedDispatchAndConverge(t *testing.T) {
@@ -74,7 +74,98 @@ func TestEngineIntegration_SeedDispatchAndConverge(t *testing.T) {
 	}
 }
 
-func TestEngineIntegration_TransientRunErrorKeepsNodePending(t *testing.T) {
+func TestEngineIntegration_DiscoveryDepthBudgetStopsRecursiveExpansion(t *testing.T) {
+	ctx := context.Background()
+	client := mustIntegrationGraphClient(t, ctx)
+
+	domain := fmt.Sprintf("it-depth-%d.example.com", time.Now().UnixNano())
+	t.Cleanup(func() { cleanupTestDomain(t, client, domain) })
+
+	cfg := &config.Config{
+		Scope: config.ScopeConfig{Domains: []string{"example.com"}},
+		Budget: config.BudgetConfig{
+			MaxDiscoveryDepth: 1,
+			GlobalWorkers:     2,
+		},
+	}
+
+	enrichers := []config.EnricherDef{
+		{
+			Name:   "it_depth_seed",
+			Parser: "synthetic_test",
+			Subscribes: config.SubscriptionDef{
+				NodeType:  graph.NodeDomain,
+				Predicate: "n.in_scope = true",
+			},
+			Command: config.CommandDef{
+				Bin:     "/bin/sh",
+				Args:    []string{"-c", "printf 'sub1.{{.Node.fqdn}}\\n'"},
+				Timeout: 5 * time.Second,
+			},
+			Concurrency: 1,
+			Enabled:     true,
+		},
+		{
+			Name:   "it_depth_expand",
+			Parser: "synthetic_test",
+			Subscribes: config.SubscriptionDef{
+				NodeType:  graph.NodeSubdomain,
+				Predicate: "n.status = 'discovered'",
+			},
+			Command: config.CommandDef{
+				Bin:     "/bin/sh",
+				Args:    []string{"-c", "printf 'deep.{{.Node.fqdn}}\\n'"},
+				Timeout: 5 * time.Second,
+			},
+			Concurrency: 1,
+			Enabled:     true,
+		},
+	}
+
+	logger := slog.New(slog.NewTextHandler(ioDiscard{}, &slog.HandlerOptions{Level: slog.LevelError}))
+	eng := NewEngine(client, cfg, enrichers, logger, nil)
+	if err := eng.Run(ctx, []string{domain}); err != nil {
+		t.Fatalf("engine run failed: %v", err)
+	}
+
+	allowedChild := "sub1." + domain
+	overBudgetChild := "deep." + allowedChild
+	pending, err := client.QueryPendingNodes(
+		ctx, graph.NodeSubdomain, "it_depth_assert",
+		fmt.Sprintf("n.fqdn = '%s'", allowedChild), "", nil,
+	)
+	if err != nil {
+		t.Fatalf("query in-budget child: %v", err)
+	}
+	if len(pending) != 1 {
+		t.Fatalf("expected in-budget child to persist, got %d matches", len(pending))
+	}
+
+	pending, err = client.QueryPendingNodes(
+		ctx, graph.NodeSubdomain, "it_depth_absent",
+		fmt.Sprintf("n.fqdn = '%s'", overBudgetChild), "", nil,
+	)
+	if err != nil {
+		t.Fatalf("query over-budget child: %v", err)
+	}
+	if len(pending) != 0 {
+		t.Fatalf("expected over-budget child not to persist, got %d matches", len(pending))
+	}
+
+	findings, err := client.QueryPendingNodes(
+		ctx, graph.NodeFinding, "it_depth_finding",
+		"n.type = 'discovery-depth-budget-exceeded' AND n.tool = 'it_depth_expand'",
+		"", nil,
+	)
+	if err != nil {
+		t.Fatalf("query depth budget finding: %v", err)
+	}
+	if len(findings) != 1 {
+		t.Fatalf("expected one depth-budget finding, got %d", len(findings))
+	}
+}
+
+func TestEngineIntegration_TransientRunErrorIsRecordedAndStopped(t *testing.T) {
 	ctx := context.Background()
 	client := mustIntegrationGraphClient(t, ctx)
 
@@ -126,8 +217,23 @@ func TestEngineIntegration_TransientRunErrorKeepsNodePending(t *testing.T) {
 	if err != nil {
 		t.Fatalf("query pending domain: %v", err)
 	}
-	if len(pending) != 1 {
-		t.Fatalf("expected transient failure to keep node pending, got %d", len(pending))
+	if len(pending) != 0 {
+		t.Fatalf("expected exhausted transient failure to stop redispatch, got %d pending", len(pending))
+	}
+
+	findings, err := client.QueryPendingNodes(
+		ctx,
+		graph.NodeFinding,
+		"it_transient_failure",
+		"n.type = 'enricher-job-outcome' AND n.tool = 'it_transient_timeout'",
+		"",
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("query recorded transient outcome: %v", err)
+	}
+	if len(findings) != 1 {
+		t.Fatalf("expected one recorded transient outcome, got %d findings", len(findings))
 	}
 }
 
@@ -184,6 +290,21 @@ func TestEngineIntegration_FatalRunErrorMarksNodeEnriched(t *testing.T) {
 	}
 	if len(pending) != 0 {
 		t.Fatalf("expected fatal exec error to mark node enriched, got %d pending", len(pending))
+	}
+
+	findings, err := client.QueryPendingNodes(
+		ctx,
+		graph.NodeFinding,
+		"it_fatal_failure",
+		"n.type = 'enricher-job-outcome' AND n.tool = 'it_fatal_exec'",
+		"",
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("query recorded fatal outcome: %v", err)
+	}
+	if len(findings) != 1 {
+		t.Fatalf("expected one recorded fatal outcome, got %d findings", len(findings))
 	}
 }
 

@@ -29,6 +29,18 @@ type rawStep struct {
 	If               string            `yaml:"if"`
 	Capture          map[string]string `yaml:"capture"`
 	RequiresApproval bool              `yaml:"requires_approval"`
+	// CaptureFindings is the YAML mirror of Step.CaptureFindings.
+	// Loading without this field would silently disable the new
+	// capture-derived persistence path for every chain regardless
+	// of YAML — same regression class as the Parser field above.
+	CaptureFindings map[string]CaptureFinding `yaml:"capture_findings"`
+	// Parser names a registered parser (internal/parsers) whose
+	// output is upserted to Neo4j when Runner.Graph is set. Empty
+	// means "drop this step's output on the floor". Missing this
+	// field previously silently disabled persistence for every
+	// chain regardless of YAML — kept here as the load-side mirror
+	// of Step.Parser to prevent that regression returning.
+	Parser string `yaml:"parser"`
 }
 
 // LoadChain reads a chain definition from a YAML file.
@@ -101,6 +113,8 @@ func ParseChain(data []byte) (Chain, error) {
 			If:               rs.If,
 			Capture:          rs.Capture,
 			RequiresApproval: rs.RequiresApproval,
+			Parser:           rs.Parser,
+			CaptureFindings:  rs.CaptureFindings,
 		})
 	}
 

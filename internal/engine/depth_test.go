@@ -33,6 +33,24 @@ func TestResolveChildDepth_SameNodeKeepsDepth(t *testing.T) {
 	}
 }
 
+func TestResolveChildDepth_DoesNotResetSameNodeDepth(t *testing.T) {
+	parent := graph.Node{Type: graph.NodeURL, PrimaryKey: "https://example.com", Props: map[string]any{"discovery_depth": 4}}
+	child := graph.Node{Type: graph.NodeURL, PrimaryKey: "https://example.com", Props: map[string]any{"discovery_depth": 0}}
+
+	if got := resolveChildDepth(parent, child); got != 4 {
+		t.Fatalf("resolveChildDepth mismatch: got %d want %d", got, 4)
+	}
+}
+
+func TestResolveChildDepth_DoesNotAssignChildBelowParent(t *testing.T) {
+	parent := graph.Node{Type: graph.NodeDomain, PrimaryKey: "example.com", Props: map[string]any{"discovery_depth": 5}}
+	child := graph.Node{Type: graph.NodeSubdomain, PrimaryKey: "a.example.com", Props: map[string]any{"discovery_depth": 0}}
+
+	if got := resolveChildDepth(parent, child); got != 6 {
+		t.Fatalf("resolveChildDepth mismatch: got %d want %d", got, 6)
+	}
+}
+
 func TestExceedsDiscoveryDepth(t *testing.T) {
 	if !exceedsDiscoveryDepth(7, 6) {
 		t.Fatal("expected depth 7 to exceed max 6")

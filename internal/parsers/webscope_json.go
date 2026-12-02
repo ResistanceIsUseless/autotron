@@ -2,7 +2,6 @@ package parsers
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -317,11 +316,11 @@ func (p *webscopeJSONParser) Parse(ctx context.Context, trigger graph.Node, stdo
 			Type:       graph.NodeTechnology,
 			PrimaryKey: key,
 			Props: map[string]any{
-				"technology_id": key,
-				"name":          t.Name,
-				"category":      t.Category,
-				"version":       t.Version,
-				"source":        t.Source,
+				"tech_id":  key,
+				"name":     t.Name,
+				"category": t.Category,
+				"version":  t.Version,
+				"source":   t.Source,
 			},
 		})
 		result.Edges = append(result.Edges, graph.Edge{
@@ -457,8 +456,7 @@ func isJSURL(u string) bool {
 	return strings.HasSuffix(lower, ".js") || strings.HasSuffix(lower, ".mjs")
 }
 
-// jsFileIDFromURL creates a stable JSFile key from a URL (no sha256 available in v2).
+// jsFileIDFromURL creates the same key used by other parsers when no hash is available.
 func jsFileIDFromURL(u string) string {
-	h := sha256.Sum256([]byte(u))
-	return fmt.Sprintf("%x", h[:8])
+	return jsFileID(u, "unknown")
 }

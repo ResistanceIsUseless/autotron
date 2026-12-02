@@ -9,9 +9,9 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/resistanceisuseless/autotron/internal/config"
-	"github.com/resistanceisuseless/autotron/graph"
 	pkgscope "github.com/ResistanceIsUseless/zoidberg/pkg/scope"
+	"github.com/resistanceisuseless/autotron/graph"
+	"github.com/resistanceisuseless/autotron/internal/config"
 )
 
 // ScopeValidator checks whether a node is in-scope for further enrichment.
@@ -58,9 +58,10 @@ func NewScopeValidator(cfg *config.Config) *ScopeValidator {
 // an in-scope trigger node.
 //
 // Rules by node type:
-//   - Domain/Subdomain: FQDN must be a suffix match against scope domains
-//   - IP: must fall within a scope CIDR (use IsInScopeWithParent for inheritance)
-//   - All others: inherit scope from their parent (checked by the engine)
+//   - Domain/Subdomain: FQDN must match a configured scope
+//   - URL-like nodes: URL host must match a configured scope
+//   - Service: service hostname must match a configured scope
+//   - Other nodes: inherit scope from their parent
 func (sv *ScopeValidator) IsInScope(node graph.Node) bool {
 	return sv.IsInScopeWithParent(node, false)
 }
@@ -77,6 +78,8 @@ func (sv *ScopeValidator) IsInScopeWithParent(node graph.Node, parentInScope boo
 	switch node.Type {
 	case graph.NodeDomain, graph.NodeSubdomain:
 		return sv.domainInScope(node)
+	case graph.NodeService:
+		return sv.serviceInScope(node)
 	case graph.NodeURL, graph.NodeEndpoint, graph.NodeForm, graph.NodeJSFile:
 		return sv.urlBearingNodeInScope(node)
 	default:
@@ -106,6 +109,8 @@ func (sv *ScopeValidator) ShouldEnrich(node graph.Node) bool {
 	switch node.Type {
 	case graph.NodeDomain, graph.NodeSubdomain:
 		return sv.domainInScope(node)
+	case graph.NodeService:
+		return sv.serviceInScope(node)
 	case graph.NodeURL, graph.NodeEndpoint, graph.NodeForm, graph.NodeJSFile:
 		return sv.urlBearingNodeInScope(node)
 	default:
@@ -145,39 +150,50 @@ func (sv *ScopeValidator) urlBearingNodeInScope(node graph.Node) bool {
 		if !sv.ipDirectHTTP {
 			return false
 		}
-		// Delegate to canonical for IP matching when available.
-		if sv.canonical != nil {
-			return sv.canonical.ValidateTarget(context.Background(), host) == nil
-		}
-		if len(sv.cidrs) == 0 {
-			return true
-		}
-		for _, cidr := range sv.cidrs {
-			if cidr.Contains(ip) {
-				return true
-			}
-		}
+		return sv.ipInScope(ip)
+	}
+
+	return sv.domainHostInScope(host)
+}
+
+func (sv *ScopeValidator) serviceInScope(node graph.Node) bool {
+	host, ok := hostFromNode(node)
+	if !ok || host == "" {
 		return false
 	}
 
-	// Delegate domain matching to canonical when available.
+	if ip := net.ParseIP(host); ip != nil {
+		return sv.ipInScope(ip)
+	}
+	return sv.domainHostInScope(host)
+}
+
+func (sv *ScopeValidator) domainHostInScope(host string) bool {
+	host = normalizeDomainLike(host)
+	if host == "" {
+		return false
+	}
 	if sv.canonical != nil {
 		return sv.canonical.ValidateTarget(context.Background(), host) == nil
 	}
 
-	host = normalizeDomainLike(host)
 	for _, domain := range sv.domains {
 		domain = normalizeDomainLike(domain)
 		if host == domain || strings.HasSuffix(host, "."+domain) {
 			return true
 		}
 	}
-
 	return false
 }
 
 func hostFromNode(node graph.Node) (string, bool) {
 	switch node.Type {
+	case graph.NodeDomain, graph.NodeSubdomain:
+		fqdn, _ := node.Props["fqdn"].(string)
+		if strings.TrimSpace(fqdn) == "" {
+			return "", false
+		}
+		return normalizeDomainLike(fqdn), true
 	case graph.NodeURL:
 		if host, _ := node.Props["host"].(string); strings.TrimSpace(host) != "" {
 			return normalizeDomainLike(host), true
@@ -187,9 +203,25 @@ func hostFromNode(node graph.Node) (string, bool) {
 	case graph.NodeEndpoint, graph.NodeForm, graph.NodeJSFile:
 		urlStr, _ := node.Props["url"].(string)
 		return hostFromURLString(urlStr)
+	case graph.NodeService:
+		if fqdn, _ := node.Props["fqdn"].(string); strings.TrimSpace(fqdn) != "" {
+			return normalizeDomainLike(fqdn), true
+		}
+		key, _ := node.Props["fqdn_port"].(string)
+		host, _, err := net.SplitHostPort(key)
+		if err == nil && host != "" {
+			return normalizeDomainLike(host), true
+		}
+		if strings.Count(key, ":") == 1 {
+			host, _, _ := strings.Cut(key, ":")
+			if host != "" {
+				return normalizeDomainLike(host), true
+			}
+		}
 	default:
 		return "", false
 	}
+	return "", false
 }
 
 func hostFromURLString(rawURL string) (string, bool) {
@@ -213,17 +245,17 @@ func normalizeDomainLike(s string) string {
 	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(s), "."))
 }
 
-// ipInScope checks if an IP address string falls within any scope CIDR.
-func (sv *ScopeValidator) ipInScope(addr string) bool {
+// ipInScope checks if an IP address falls within the canonical scope or a configured CIDR.
+func (sv *ScopeValidator) ipInScope(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	addr := ip.String()
 	if addr == "" {
 		return false
 	}
 	if sv.canonical != nil {
 		return sv.canonical.ValidateTarget(context.Background(), addr) == nil
-	}
-	ip := net.ParseIP(addr)
-	if ip == nil {
-		return false
 	}
 	for _, cidr := range sv.cidrs {
 		if cidr.Contains(ip) {

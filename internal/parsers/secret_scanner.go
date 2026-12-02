@@ -12,13 +12,17 @@ import (
 	"github.com/resistanceisuseless/autotron/graph"
 )
 
-// secretScannerParser handles secret scanning tools: trufflehog, gitleaks.
+// secretScannerParser handles secret scanning tools: trufflehog, gitleaks, jsluice.
 //
 // Formats handled:
-//   - trufflehog JSON (--json): one JSON object per line with detector, raw, source
+//   - trufflehog JSON (--json): one JSON object per line with DetectorName, Raw, Source
 //   - gitleaks JSON (--report-format json): array of objects with rule, match, file
+//   - jsluice secrets: one JSON object per line with kind, data, filename, severity
 //
-// Emits: Finding nodes rooted on the trigger URL/JSFile.
+// Emits: Finding nodes rooted on the trigger URL/JSFile. All raw secret
+// values are redacted to first-4 + "****" before persistence — the full
+// secret stays in the audit log (operator-local) but never enters Neo4j,
+// which gets queried by Discord and copied into reports.
 type secretScannerParser struct{}
 
 func init() {
@@ -57,6 +61,24 @@ type gitleaksResult struct {
 	Fingerprint string `json:"Fingerprint"`
 }
 
+// jsluiceResult represents a single jsluice `secrets` JSONL line.
+//
+// jsluice's output schema (as of v0.x): kind names the secret type
+// ("AWSAccessKey", "githubKey", "stripeKey", etc.), data carries the
+// matched values (key, secret), filename is the source URL or path,
+// severity is the tool's own assignment (low/medium/high). We extract
+// a redacted preview (first-4 + "****") from data.key — never persist
+// the raw value.
+type jsluiceResult struct {
+	Kind     string         `json:"kind"`
+	Data     map[string]any `json:"data"`
+	Filename string         `json:"filename"`
+	Severity string         `json:"severity"`
+	// Note: jsluice also emits a `context` field with surrounding JS
+	// — potentially huge and may itself contain secrets. We
+	// deliberately don't propagate it to the graph.
+}
+
 func (p *secretScannerParser) Parse(ctx context.Context, trigger graph.Node, stdout io.Reader, stderr io.Reader) (Result, error) {
 	var result Result
 	now := time.Now().UTC()
@@ -89,11 +111,28 @@ func (p *secretScannerParser) Parse(ctx context.Context, trigger graph.Node, std
 		return result, nil
 	}
 
-	// Try trufflehog JSONL.
+	// Try trufflehog JSONL / jsluice JSONL. Both emit one JSON
+	// object per line; we dispatch per-line based on which schema
+	// fields are present.
 	for i, line := range lines {
 		if !strings.HasPrefix(line, "{") {
 			continue
 		}
+
+		// jsluice has a `kind` field; trufflehog has `DetectorName`.
+		// Try jsluice first — `kind` is shorter and present on every
+		// jsluice line, while trufflehog's `DetectorName` collisions
+		// with arbitrary user JSON are also unlikely. We unmarshal
+		// into both structs (cheap) and pick whichever populated.
+		var jsRec jsluiceResult
+		if err := json.Unmarshal([]byte(line), &jsRec); err == nil && jsRec.Kind != "" {
+			f := jsluiceToFinding(jsRec, trigger, now, i)
+			if f.ID != "" {
+				result.Findings = append(result.Findings, f)
+			}
+			continue
+		}
+
 		var rec trufflehogResult
 		if err := json.Unmarshal([]byte(line), &rec); err != nil {
 			continue
@@ -198,4 +237,80 @@ func hashKey(s string) string {
 		h *= 16777619 // FNV-1a prime
 	}
 	return fmt.Sprintf("%08x", h)
+}
+
+// jsluiceToFinding converts a single jsluice `secrets` record into a
+// graph.Finding with the raw secret redacted. Returns a zero-value
+// Finding (empty ID) when the record has no usable secret material —
+// callers should skip those.
+func jsluiceToFinding(rec jsluiceResult, trigger graph.Node, now time.Time, idx int) graph.Finding {
+	if rec.Kind == "" {
+		return graph.Finding{}
+	}
+
+	severity := strings.ToLower(strings.TrimSpace(rec.Severity))
+	if severity == "" {
+		// jsluice doesn't always populate severity. Default to "high"
+		// for AWS/GCP/Azure access keys (high-impact when verified),
+		// "medium" otherwise. Not perfect but better than dropping
+		// the finding for missing severity.
+		switch strings.ToLower(rec.Kind) {
+		case "awsaccesskey", "gcpserviceaccount", "azurestorageaccount":
+			severity = "high"
+		default:
+			severity = "medium"
+		}
+	}
+
+	evidence := map[string]any{
+		"kind": rec.Kind,
+	}
+	if rec.Filename != "" {
+		evidence["filename"] = rec.Filename
+	}
+
+	// Redact the secret value: extract it from rec.Data without
+	// persisting the raw bytes. Common jsluice keys: "key" (most
+	// types), "secret" (AWS), "token" (slack/github), "value"
+	// (generic). We probe in priority order and emit only a 4-char
+	// prefix + asterisk indicator.
+	var rawValue string
+	for _, k := range []string{"key", "token", "secret", "value", "match"} {
+		if v, ok := rec.Data[k]; ok {
+			if s, ok := v.(string); ok && s != "" {
+				rawValue = s
+				break
+			}
+		}
+	}
+	if rawValue != "" {
+		evidence["raw_length"] = len(rawValue)
+		if len(rawValue) > 8 {
+			evidence["raw_prefix"] = rawValue[:4] + "****"
+		} else {
+			evidence["raw_prefix"] = "****"
+		}
+	}
+
+	// Dedup ID: stable across re-runs for the same (kind, filename,
+	// secret-prefix) tuple. Including the prefix prevents collisions
+	// when one JS file leaks two keys of the same kind.
+	prefixForID := ""
+	if len(rawValue) >= 4 {
+		prefixForID = rawValue[:4]
+	}
+	dedupKey := rec.Kind + "|" + rec.Filename + "|" + prefixForID
+	findingID := fmt.Sprintf("jsluice-%s-%s", strings.ToLower(rec.Kind), hashKey(dedupKey))
+
+	return graph.Finding{
+		ID:         findingID,
+		Type:       fmt.Sprintf("secret-%s", strings.ToLower(rec.Kind)),
+		Title:      fmt.Sprintf("Secret detected in JS: %s", rec.Kind),
+		Severity:   severity,
+		Confidence: "tentative", // jsluice doesn't verify against the issuer
+		Tool:       "jsluice",
+		Evidence:   evidence,
+		FirstSeen:  now,
+		LastSeen:   now,
+	}
 }

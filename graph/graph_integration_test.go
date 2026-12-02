@@ -50,6 +50,158 @@ func TestGraphIntegration_QueryPendingAndMarkEnriched(t *testing.T) {
 	}
 }
 
+func TestGraphIntegration_MarkCNAMEDescendantInScope(t *testing.T) {
+	ctx := context.Background()
+	client := mustIntegrationClient(t, ctx)
+
+	suffix := fmt.Sprintf("it-cname-%d", time.Now().UnixNano())
+	root := suffix + ".example.com"
+	target := "edge." + suffix + ".vendor.net"
+	unrelated := "other." + suffix + ".vendor.net"
+	t.Cleanup(func() {
+		if err := client.RunCypher(ctx,
+			"MATCH (n) WHERE n.fqdn IN $fqdns DETACH DELETE n",
+			map[string]any{"fqdns": []string{root, target, unrelated}},
+		); err != nil {
+			t.Errorf("cleanup CNAME scope fixture: %v", err)
+		}
+	})
+
+	for _, node := range []Node{
+		{Type: NodeSubdomain, PrimaryKey: root, Props: map[string]any{"fqdn": root, "in_scope": true, "scope_origin": "direct"}},
+		{Type: NodeSubdomain, PrimaryKey: target, Props: map[string]any{"fqdn": target, "in_scope": false, "status": "discovered"}},
+		{Type: NodeSubdomain, PrimaryKey: unrelated, Props: map[string]any{"fqdn": unrelated, "in_scope": false}},
+	} {
+		if _, err := client.UpsertNode(ctx, node); err != nil {
+			t.Fatalf("upsert %s: %v", node.PrimaryKey, err)
+		}
+	}
+
+	if err := client.UpsertEdge(ctx, Edge{
+		Type: RelCNAME, FromType: NodeSubdomain, FromKey: root, ToType: NodeSubdomain, ToKey: target,
+	}); err != nil {
+		t.Fatalf("upsert CNAME edge: %v", err)
+	}
+
+	hasAncestor, err := client.HasInScopeAncestor(ctx, target)
+	if err != nil {
+		t.Fatalf("check CNAME ancestry: %v", err)
+	}
+	if !hasAncestor {
+		t.Fatal("expected CNAME target to have an in-scope ancestor")
+	}
+	marked, err := client.MarkInScopeViaCNAME(ctx, NodeSubdomain, target, target)
+	if err != nil {
+		t.Fatalf("mark CNAME target in scope: %v", err)
+	}
+	if !marked {
+		t.Fatal("expected verified CNAME target to be promoted in scope")
+	}
+
+	pending, err := client.QueryPendingNodes(
+		ctx, NodeSubdomain, "it_cname", fmt.Sprintf("n.fqdn = '%s' AND n.in_scope = true", target), "", nil,
+	)
+	if err != nil {
+		t.Fatalf("query promoted CNAME target: %v", err)
+	}
+	if len(pending) != 1 {
+		t.Fatalf("expected promoted CNAME target to be queryable, got %d", len(pending))
+	}
+
+	if err := client.UpsertEdge(ctx, Edge{
+		Type: RelCNAME, FromType: NodeSubdomain, FromKey: target, ToType: NodeSubdomain, ToKey: unrelated,
+	}); err != nil {
+		t.Fatalf("upsert descendant CNAME edge: %v", err)
+	}
+	hasAncestor, err = client.HasInScopeAncestor(ctx, unrelated)
+	if err != nil {
+		t.Fatalf("check descendant CNAME ancestry: %v", err)
+	}
+	if !hasAncestor {
+		t.Fatal("expected descendant CNAME to inherit from verified root")
+	}
+	if err := client.RunCypher(ctx,
+		"MATCH (a:Subdomain {fqdn: $root})-[r:CNAME]->(b:Subdomain {fqdn: $target}) DELETE r",
+		map[string]any{"root": root, "target": target},
+	); err != nil {
+		t.Fatalf("remove root CNAME edge: %v", err)
+	}
+	hasAncestor, err = client.HasInScopeAncestor(ctx, unrelated)
+	if err != nil {
+		t.Fatalf("check unrelated hostname ancestry: %v", err)
+	}
+	if hasAncestor {
+		t.Fatal("CNAME-derived nodes must not become scope roots after ancestry is removed")
+	}
+	marked, err = client.MarkInScopeViaCNAME(ctx, NodeSubdomain, unrelated, unrelated)
+	if err != nil {
+		t.Fatalf("promote unrelated hostname: %v", err)
+	}
+	if marked {
+		t.Fatal("unrelated hostname must not be promoted in scope")
+	}
+}
+
+func TestGraphIntegration_MigratesLegacyJSFileKey(t *testing.T) {
+	ctx := context.Background()
+	client := mustIntegrationClient(t, ctx)
+
+	suffix := fmt.Sprintf("it-jsfile-%d", time.Now().UnixNano())
+	url := "https://" + suffix + ".example.com/app.js"
+	legacyID := "legacy-" + suffix
+	canonicalID := url + "|unknown"
+	t.Cleanup(func() {
+		if err := client.RunCypher(ctx,
+			"MATCH (n:JSFile) WHERE n.jsfile_id IN $ids DETACH DELETE n",
+			map[string]any{"ids": []string{legacyID, canonicalID}},
+		); err != nil {
+			t.Errorf("cleanup JSFile migration fixture: %v", err)
+		}
+	})
+
+	if _, err := client.UpsertNode(ctx, Node{
+		Type:       NodeJSFile,
+		PrimaryKey: legacyID,
+		Props: map[string]any{
+			"jsfile_id": legacyID,
+			"url":       url,
+			"sha256":    "unknown",
+		},
+	}); err != nil {
+		t.Fatalf("upsert legacy JSFile: %v", err)
+	}
+	if err := client.InitSchema(ctx); err != nil {
+		t.Fatalf("initialize schema and migrate JSFile ID: %v", err)
+	}
+
+	pending, err := client.QueryPendingNodes(
+		ctx, NodeJSFile, "it_jsfile", fmt.Sprintf("n.url = '%s'", url), "", nil,
+	)
+	if err != nil {
+		t.Fatalf("query migrated JSFile: %v", err)
+	}
+	if len(pending) != 1 || pending[0].Node.PrimaryKey != canonicalID {
+		t.Fatalf("expected one canonical JSFile ID %q, got %#v", canonicalID, pending)
+	}
+
+	if _, err := client.UpsertNode(ctx, Node{
+		Type:       NodeJSFile,
+		PrimaryKey: canonicalID,
+		Props:      map[string]any{"url": url, "sha256": "unknown"},
+	}); err != nil {
+		t.Fatalf("upsert same JSFile using canonical key: %v", err)
+	}
+	pending, err = client.QueryPendingNodes(
+		ctx, NodeJSFile, "it_jsfile", fmt.Sprintf("n.url = '%s'", url), "", nil,
+	)
+	if err != nil {
+		t.Fatalf("query canonical JSFile after re-upsert: %v", err)
+	}
+	if len(pending) != 1 {
+		t.Fatalf("expected re-upsert to merge with migrated JSFile, got %d nodes", len(pending))
+	}
+}
+
 func TestGraphIntegration_QueryPendingWithEdgeContext(t *testing.T) {
 	ctx := context.Background()
 	client := mustIntegrationClient(t, ctx)

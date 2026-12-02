@@ -96,7 +96,31 @@ func (p *httpProbeParser) Parse(ctx context.Context, trigger graph.Node, stdout 
 
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
-		if line == "" || !strings.HasPrefix(line, "{") {
+		if line == "" {
+			continue
+		}
+
+		// Two input shapes accepted:
+		//   1. httpx -json: one JSON object per line. Full metadata
+		//      (TLS, JARM, CDN, tech, hashes…) flows through
+		//      processRecord into URL+Service+Technology nodes.
+		//   2. httpx without -json: bare URLs, one per line. The
+		//      recon-and-scan chain deliberately uses this shape so
+		//      nuclei can read the URLs from stdin without choking
+		//      on `[200] [title]` decoration. Previously we dropped
+		//      these lines — the chain's own comment claimed they'd
+		//      still produce URL nodes, but the JSON-prefix gate at
+		//      line 99 silently rejected them. Now we synthesize a
+		//      minimal httpxRecord so URL+SERVES edges still land.
+		if !strings.HasPrefix(line, "{") {
+			if !strings.HasPrefix(line, "http://") && !strings.HasPrefix(line, "https://") {
+				continue
+			}
+			rec := bareURLRecord(line)
+			if rec.URL == "" {
+				continue
+			}
+			p.processRecord(&result, rec, trigger, seenURLs, seenTech)
 			continue
 		}
 
@@ -113,6 +137,30 @@ func (p *httpProbeParser) Parse(ctx context.Context, trigger graph.Node, stdout 
 	}
 
 	return result, scanner.Err()
+}
+
+// bareURLRecord parses a plain `https://host:port/path` line into the
+// minimal httpxRecord shape processRecord needs to emit a URL node
+// (and a SERVES edge if trigger is a Subdomain). No TLS, no headers,
+// no tech detection — the chain didn't ask httpx for those.
+func bareURLRecord(line string) httpxRecord {
+	u, err := neturl.Parse(line)
+	if err != nil || u.Host == "" {
+		return httpxRecord{}
+	}
+	rec := httpxRecord{
+		URL:    line,
+		Scheme: u.Scheme,
+		Host:   u.Hostname(),
+	}
+	if p := u.Port(); p != "" {
+		rec.Port = p
+	} else if u.Scheme == "https" {
+		rec.Port = "443"
+	} else if u.Scheme == "http" {
+		rec.Port = "80"
+	}
+	return rec
 }
 
 func (p *httpProbeParser) processRecord(result *Result, rec httpxRecord, trigger graph.Node, seenURLs, seenTech map[string]bool) {
@@ -190,18 +238,39 @@ func (p *httpProbeParser) processRecord(result *Result, rec httpxRecord, trigger
 		Props:      props,
 	})
 
-	// Enrich the related Service node with TLS, JARM, CDN, and header data.
+	// Resolve the effective host for this record. Prefer the per-line
+	// host (httpx tells us exactly which target it probed); fall back to
+	// the chain-level trigger only when httpx didn't surface a host.
+	//
+	// Why this matters: chains like recon-and-scan feed many subdomains
+	// into httpx via stdin. The runner only sets one trigger node for
+	// the whole step (the engagement root, e.g. cbhzdev.com), so before
+	// this fix every URL got pinned to a single Service keyed off the
+	// apex (cbhzdev.com:443) and the SERVES edge gate
+	// (`trigger.Type == NodeSubdomain`) never fired. Using rec.Host
+	// lets us create per-subdomain Service nodes and SERVES edges
+	// regardless of the trigger's type.
 	triggerFQDN, _ := trigger.Props["fqdn"].(string)
 	if triggerFQDN == "" {
-		triggerFQDN = rec.Host
+		triggerFQDN = trigger.PrimaryKey
 	}
-	if rec.Port != "" && triggerFQDN != "" {
+	urlHost := strings.TrimSpace(rec.Host)
+	if urlHost == "" {
+		if parsed, err := neturl.Parse(url); err == nil {
+			urlHost = parsed.Hostname()
+		}
+	}
+	if urlHost == "" {
+		urlHost = triggerFQDN
+	}
+
+	if rec.Port != "" && urlHost != "" {
 		var port int
 		if _, err := fmt.Sscanf(rec.Port, "%d", &port); err == nil && port > 0 {
-			fqdnPort := fmt.Sprintf("%s:%d", triggerFQDN, port)
+			fqdnPort := fmt.Sprintf("%s:%d", urlHost, port)
 			svcProps := map[string]any{
 				"fqdn_port": fqdnPort,
-				"fqdn":      triggerFQDN,
+				"fqdn":      urlHost,
 				"port":      port,
 			}
 			if rec.WebServer != "" {
@@ -258,8 +327,18 @@ func (p *httpProbeParser) processRecord(result *Result, rec httpxRecord, trigger
 		}
 	}
 
-	// Enrich the triggering Subdomain node with CNAME and CDN info.
+	// Enrich the Subdomain node for this URL's host (CNAME + CDN). We
+	// gate on urlHost != triggerFQDN so we don't accidentally MERGE a
+	// Subdomain node for the apex domain itself (apex is a Domain node,
+	// not a Subdomain). When trigger IS already a Subdomain, fall
+	// through and use it.
+	subdomainHost := ""
 	if trigger.Type == graph.NodeSubdomain {
+		subdomainHost = trigger.PrimaryKey
+	} else if urlHost != "" && urlHost != triggerFQDN {
+		subdomainHost = urlHost
+	}
+	if subdomainHost != "" {
 		subProps := map[string]any{}
 		if len(rec.CNAME) > 0 {
 			subProps["cnames"] = strings.Join(rec.CNAME, ",")
@@ -272,17 +351,21 @@ func (p *httpProbeParser) processRecord(result *Result, rec httpxRecord, trigger
 			subProps["cdn"] = true
 		}
 		if len(subProps) > 0 {
-			subProps["fqdn"] = trigger.PrimaryKey
+			subProps["fqdn"] = subdomainHost
 			result.Nodes = append(result.Nodes, graph.Node{
 				Type:       graph.NodeSubdomain,
-				PrimaryKey: trigger.PrimaryKey,
+				PrimaryKey: subdomainHost,
 				Props:      subProps,
 			})
 		}
 	}
 
-	// SERVES edge from triggering Subdomain to URL.
-	if trigger.Type == graph.NodeSubdomain {
+	// SERVES edge from Subdomain to URL. Same gate as Subdomain
+	// enrichment above — fire whenever we have a real subdomain (not
+	// the apex), regardless of trigger.Type. Upstream subfinder will
+	// have created the Subdomain node; if not, MERGE in the writer
+	// makes this idempotent.
+	if subdomainHost != "" {
 		edgeProps := map[string]any{
 			"scheme": rec.Scheme,
 		}
@@ -297,7 +380,7 @@ func (p *httpProbeParser) processRecord(result *Result, rec httpxRecord, trigger
 		result.Edges = append(result.Edges, graph.Edge{
 			Type:     graph.RelSERVES,
 			FromType: graph.NodeSubdomain,
-			FromKey:  trigger.PrimaryKey,
+			FromKey:  subdomainHost,
 			ToType:   graph.NodeURL,
 			ToKey:    url,
 			Props:    edgeProps,
