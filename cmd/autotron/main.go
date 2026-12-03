@@ -12,16 +12,18 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"os/signal"
 	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
 
-	"github.com/resistanceisuseless/autotron"
 	"github.com/ResistanceIsUseless/zoidberg/pkg/audit"
 	pkgscope "github.com/ResistanceIsUseless/zoidberg/pkg/scope"
+	"github.com/resistanceisuseless/autotron"
 	"github.com/resistanceisuseless/autotron/internal/loader"
+	"github.com/resistanceisuseless/autotron/toolspec"
 )
 
 var (
@@ -47,6 +49,8 @@ func main() {
 	rootCmd.AddCommand(runCmd())
 	rootCmd.AddCommand(validateCmd())
 	rootCmd.AddCommand(versionCmd())
+	rootCmd.AddCommand(toolsCmd())
+	rootCmd.AddCommand(doctorCmd())
 
 	if err := rootCmd.Execute(); err != nil {
 		os.Exit(1)
@@ -207,6 +211,54 @@ func versionCmd() *cobra.Command {
 		Short: "Print version",
 		Run: func(cmd *cobra.Command, args []string) {
 			fmt.Printf("autotron %s\n", version)
+		},
+	}
+}
+
+func toolsCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "tools",
+		Short: "Manage tools declared in the canonical manifest",
+	}
+	cmd.AddCommand(&cobra.Command{
+		Use:   "install",
+		Short: "Install all manifest tools at their pinned versions",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return toolspec.InstallAll(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr())
+		},
+	})
+	return cmd
+}
+
+func doctorCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "doctor",
+		Short: "Check installed tools against the canonical manifest",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			results := toolspec.Doctor(cmd.Context(), func(binary string) (string, error) {
+				return exec.LookPath(autotron.ResolveTool(cmd.Context(), binary))
+			})
+
+			failed := false
+			for _, result := range results {
+				version := result.Installed
+				if version == "" {
+					version = "-"
+				}
+				expected := result.Expected
+				if expected == "" {
+					expected = "-"
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "%-22s %-15s installed=%-12s expected=%-12s %s\n",
+					result.Name, result.Status, version, expected, result.Detail)
+				if result.Status == toolspec.StatusMissing || result.Status == toolspec.StatusWrongVersion {
+					failed = true
+				}
+			}
+			if failed {
+				return fmt.Errorf("one or more tools are missing or have the wrong version")
+			}
+			return nil
 		},
 	}
 }

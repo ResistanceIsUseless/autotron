@@ -30,6 +30,7 @@ Autotron imports `zoidberg/pkg/scope` for target validation and `zoidberg/pkg/au
 - `internal/engine/` — ASM enrichment dispatcher, scope, scheduling
 - `internal/graph/` — Neo4j schema + query/write logic
 - `internal/parsers/` — tool output parser implementations
+- `toolspec/` — canonical tool invocation and pinned install manifest
 - `configs/asm.yaml` — global ASM config (Neo4j, scope, budget, scan settings)
 - `configs/enrichers.yaml` — enricher catalog and runtime wiring
 - `docs/` — setup docs and [ARCHITECTURE.md](docs/ARCHITECTURE.md)
@@ -80,6 +81,19 @@ steps:
 ```bash
 go install github.com/ResistanceIsUseless/autotron/cmd/autotron@latest
 ```
+
+Install the external tools declared by Autotron's manifest and check the
+installed versions:
+
+```bash
+autotron tools install
+autotron doctor
+```
+
+System packages may require `sudo`; installation of the private `reposentry`
+tool is optional and reports a warning when unavailable. The installer also
+clones SecLists into `WORDLIST_DIR` (default `~/.autotron/wordlists/SecLists`)
+and installs Chromium using the system package manager (Homebrew cask on macOS).
 
 ---
 
