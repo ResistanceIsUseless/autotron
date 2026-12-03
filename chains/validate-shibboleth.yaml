@@ -1,0 +1,58 @@
+# validate-shibboleth — scope a nuclei pass to Shibboleth/SAML
+# templates against a single host. See validate-version-cve.yaml
+# for the pattern this follows.
+#
+# Why a dedicated wrapper instead of relying on validate-version-cve
+# with product=shibboleth: nuclei templates for SAML/IdP weaknesses
+# tag with several conventions (`shibboleth`, `saml`, `sso`, plus
+# generic `auth-bypass`, `xxe`) — any single tag misses templates a
+# Shibboleth pentest cares about. Hardcoding the OR-of-tags here
+# means the proposer doesn't have to remember the right combination.
+#
+# Inputs:
+#   target — IdP/SP URL (e.g. https://idp.example.com/)
+#   version — detected IdP version (informational; nuclei templates
+#             handle version comparison via their own matchers)
+
+name: validate-shibboleth
+description: Run nuclei scoped to Shibboleth/SAML/SSO templates against a single host.
+scope_required: true
+active_required: true
+
+inputs:
+  target: "Target URL (the SAML IdP or SP root, e.g. https://idp.example.com/)"
+  version: "Detected IdP version (informational — captured in audit log)"
+
+steps:
+  - id: nuclei-shibboleth
+    tool: nuclei
+    args:
+      - "-u"
+      - "{{ .Inputs.target }}"
+      # Tag set rationale:
+      #   shibboleth — direct product matches
+      #   saml       — protocol-level templates (signature wrapping,
+      #                xml-comment-injection, replay)
+      #   sso        — generic SSO weaknesses (open-redirect on
+      #                RelayState, post-binding XSS)
+      #   xxe        — SAML responses are XML; XXE templates apply
+      #   auth-bypass — Shibboleth-specific bypass templates often
+      #                  carry this tag rather than `shibboleth`
+      - "-tags"
+      - "shibboleth,saml,sso,xxe,auth-bypass"
+      - "-silent"
+      - "-severity"
+      - "low,medium,high,critical"
+      - "-jsonl"
+      - "-stats"
+      - "-stats-interval"
+      - "30"
+      - "-rate-limit"
+      - "150"
+      - "-c"
+      - "25"
+      - "-timeout"
+      - "10"
+    parser: nuclei_jsonl
+    active: true
+    timeout: "600s"

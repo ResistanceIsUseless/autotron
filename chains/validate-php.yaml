@@ -1,0 +1,36 @@
+# validate-php — scope a nuclei pass to PHP templates against a
+# single host. See validate-version-cve.yaml.
+
+name: validate-php
+description: Run nuclei scoped to PHP templates against a single host.
+scope_required: true
+active_required: true
+
+inputs:
+  target: "Target URL or host running PHP (e.g. https://host.example.com)"
+  version: "Detected PHP version (informational — captured in audit log)"
+
+steps:
+  - id: nuclei-php
+    tool: nuclei
+    args:
+      - "-u"
+      - "{{ .Inputs.target }}"
+      - "-tags"
+      - "php"
+      - "-silent"
+      - "-severity"
+      - "low,medium,high,critical"
+      - "-jsonl"
+      - "-stats"
+      - "-stats-interval"
+      - "30"
+      - "-rate-limit"
+      - "150"
+      - "-c"
+      - "25"
+      - "-timeout"
+      - "10"
+    parser: nuclei_jsonl
+    active: true
+    timeout: "600s"

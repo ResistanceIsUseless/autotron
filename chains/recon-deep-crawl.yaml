@@ -1,0 +1,78 @@
+# recon-deep-crawl — deep, JS-aware crawl of a single target.
+#
+# Companion to recon-and-scan's depth-2 katana step. Where the
+# default pipeline is tuned for chat-mode latency (depth-2 across
+# many hosts), this chain trades wall-time for completeness on a
+# single host: depth-3, JS crawling, known-files probing
+# (robots.txt, sitemap.xml). Useful as a Tier-1 follow-up when the
+# operator (or eventually a Tier-2 proposer with a recon- prefix
+# allowlist) sees a single host worth deeper investigation —
+# admin panels, SPAs, CMSes.
+#
+# Invocation: `chain recon-deep-crawl on https://example.com` from
+# the Discord/CLI surface. Not wired into a mode by default — the
+# default `pentest` mode keeps depth-2 to preserve chat-mode
+# latency. A future "deep-pentest" mode can compose this in.
+#
+# URL output flows to graph via url_list parser, including JSFile
+# nodes for each discovered .js asset. Tier-2 (and later phases
+# that add JS secret scanning) can then operate on those JSFile
+# nodes without re-crawling.
+#
+# Active scanning: katana fetches every discovered URL, so this
+# chain requires active_required: true.
+
+name: recon-deep-crawl
+description: "Deep crawl: katana depth-3 with JS + known-files + form extraction against a single host"
+scope_required: true
+active_required: true
+
+steps:
+  - id: katana
+    # Flag rationale (compare to recon-and-scan's katana step):
+    #   -d 3            : one level deeper than the default pipeline.
+    #                     Catches admin/debug paths often three hops
+    #                     from the homepage on framework apps.
+    #   -kf all         : crawl robots.txt + sitemap.xml + similar
+    #                     conventional files. Cheap, frequently
+    #                     surfaces unlinked endpoints.
+    #   -jc             : JS crawl — parse and follow URLs embedded
+    #                     in JS bundles. Critical for SPAs.
+    #   -c 10           : same per-host concurrency as recon-and-scan
+    #                     so we don't hammer the target harder than
+    #                     the default pipeline.
+    #   -timeout 10     : per-request kill
+    #   -ef             : exclude noise extensions
+    #
+    # No -fx (form extraction) yet — that emits per-form JSONL with
+    # input fields, which the url_list parser doesn't fully consume
+    # (it'll grab the action URL but drop the form metadata). A
+    # future phase can add a katana_jsonl parser that captures forms
+    # as Endpoint nodes with parameter inventories — useful input
+    # for DAST validate chains.
+    #
+    # No -hl (headless): too slow + flaky for chat-mode budget. If a
+    # specific SPA needs headless rendering, that's a one-off skill
+    # invocation, not a default chain step.
+    #
+    # Wall-time budget: 900s. Depth-3+JS+known-files on a single
+    # site can easily run 5-10min on a real app.
+    tool: katana
+    args:
+      - "-u"
+      - "{{target}}"
+      - "-silent"
+      - "-d"
+      - "3"
+      - "-c"
+      - "10"
+      - "-timeout"
+      - "10"
+      - "-jc"
+      - "-kf"
+      - "all"
+      - "-ef"
+      - "png,jpg,jpeg,gif,svg,woff,woff2,ttf,eot,ico,css"
+    parser: url_list
+    active: true
+    timeout: "900s"

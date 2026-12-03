@@ -1,0 +1,36 @@
+# validate-apache — scope a nuclei pass to Apache HTTP Server
+# templates against a single host. See validate-version-cve.yaml.
+
+name: validate-apache
+description: Run nuclei scoped to Apache HTTP Server templates against a single host.
+scope_required: true
+active_required: true
+
+inputs:
+  target: "Target URL or host running Apache (e.g. https://host.example.com)"
+  version: "Detected Apache version (informational — captured in audit log)"
+
+steps:
+  - id: nuclei-apache
+    tool: nuclei
+    args:
+      - "-u"
+      - "{{ .Inputs.target }}"
+      - "-tags"
+      - "apache"
+      - "-silent"
+      - "-severity"
+      - "low,medium,high,critical"
+      - "-jsonl"
+      - "-stats"
+      - "-stats-interval"
+      - "30"
+      - "-rate-limit"
+      - "150"
+      - "-c"
+      - "25"
+      - "-timeout"
+      - "10"
+    parser: nuclei_jsonl
+    active: true
+    timeout: "600s"

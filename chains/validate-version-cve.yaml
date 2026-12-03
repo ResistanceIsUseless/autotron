@@ -1,0 +1,71 @@
+# validate-version-cve — generic per-tech CVE sweep.
+#
+# Purpose: bridge the gap between "I see Apache 2.4.67 on host X"
+# (a Technology signal from http_probe) and "did any of the known
+# Apache CVEs actually hit?" (a Finding). Tier-2's proposer was
+# stuck here — it had version data from httpx -tech-detect but the
+# catalog had no chain that took (host, product, version) and
+# scoped a nuclei pass to that product. This chain is that bridge.
+#
+# How it works: nuclei has a `-tags` flag that matches any template
+# tagged with the supplied keyword. Project templates tag by tech
+# name (apache, nginx, php, jenkins, iis, aspnet, wordpress, etc.)
+# so `-tags <product>` scopes the scan to templates for that stack.
+# We additionally narrow to a single host (-u) so the scan is cheap
+# even when the broader recon-and-scan pass already ran.
+#
+# Inputs:
+#   target  — the URL or host to scan (e.g. "https://jenkins-qa.example.com")
+#   product — the nuclei tag keyword for the tech (e.g. "jenkins",
+#             "apache", "nginx", "iis", "aspnet", "php", "wordpress")
+#   version — the detected version string (informational; nuclei's
+#             template matchers handle version comparison internally,
+#             so we don't pass this to the tool — it's captured in
+#             the chain inputs for the audit log + proposer
+#             traceability)
+#
+# Notes:
+# - For specific tech stacks we maintain dedicated wrappers
+#   (validate-jenkins, validate-iis, etc.) that hardcode the tag
+#   and don't require the LLM to remember the tag mapping. Use
+#   this generic chain only for stacks we haven't wrapped yet.
+# - Severity floor `low` matches recon-and-scan so misconfig
+#   findings (default-page, version-disclosure) come through.
+# - parser: nuclei_jsonl persists Finding nodes to Neo4j keyed on
+#   (template_id, matched_at) — runs after recon-and-scan won't
+#   double-persist.
+
+name: validate-version-cve
+description: Run nuclei against a single host scoped to templates for a specific product/version stack.
+scope_required: true
+active_required: true
+
+inputs:
+  target: "Target URL or host (e.g. https://jenkins-qa.example.com)"
+  product: "Nuclei tag keyword for the tech (apache, nginx, iis, jenkins, aspnet, php, wordpress, tomcat, jetty, confluence, gitlab, drupal, joomla, springboot, etc.)"
+  version: "Detected version string (informational — captured in audit log for traceability)"
+
+steps:
+  - id: nuclei-by-tag
+    tool: nuclei
+    args:
+      - "-u"
+      - "{{ .Inputs.target }}"
+      - "-tags"
+      - "{{ .Inputs.product }}"
+      - "-silent"
+      - "-severity"
+      - "low,medium,high,critical"
+      - "-jsonl"
+      - "-stats"
+      - "-stats-interval"
+      - "30"
+      - "-rate-limit"
+      - "150"
+      - "-c"
+      - "25"
+      - "-timeout"
+      - "10"
+    parser: nuclei_jsonl
+    active: true
+    timeout: "600s"

@@ -1,0 +1,52 @@
+# recon-uncover — internet-wide host intel via projectdiscovery's
+# uncover (default engine: Shodan).
+#
+# Why: subfinder + naabu + httpx tell us what's reachable from
+# *our* vantage point. Shodan/Censys/etc. tell us what's reachable
+# from the *internet*. The intersection isn't always the same:
+# Shodan-discovered services frequently include hosts on alt
+# subdomains we missed, services on non-standard ports we didn't
+# probe, and hosts behind geo-routing or IP-allowlists that block
+# our scans but allowed Shodan's distributed crawlers in.
+#
+# Service nodes from this chain merge into the same Neo4j space as
+# naabu/httpx-discovered services (keyed on `host:port`). When the
+# same service is seen by both, properties enrich; when only Shodan
+# saw it, the service appears fresh and Tier-2 picks it up via
+# Signals.Services for fan-out scanning.
+#
+# Engine selection: defaults to Shodan because that's the engine
+# we've validated against and SHODAN_API_KEY is the most commonly
+# configured. Operators with Censys/FOFA/Hunter credentials can
+# duplicate this chain swapping `-e shodan` for the other engine
+# name (or, in a future phase, parameterize via chain inputs).
+#
+# Cost note: each invocation consumes one Shodan search credit.
+# Operators without credit who don't want this running can leave
+# SHODAN_API_KEY unset — uncover exits non-zero with empty stdout,
+# the runner's persist gate drops the no-op cleanly, and the
+# pentest pipeline continues without breakage. The audit log will
+# show the step's non-zero exit so the failure is visible.
+#
+# Active vs passive: passive — uncover hits the Shodan API, never
+# touches the target. No active_required: true. Scope still
+# required because emitting graph nodes for non-scoped hosts would
+# be a leak.
+
+name: recon-uncover
+description: "Passive internet-asset discovery via Shodan (uncover -e shodan -q hostname:<target>)"
+scope_required: true
+active_required: false
+
+steps:
+  - id: uncover
+    tool: uncover
+    args:
+      - "-q"
+      - "hostname:{{target}}"
+      - "-e"
+      - "shodan"
+      - "-j"
+      - "-silent"
+    parser: uncover_jsonl
+    timeout: "120s"
