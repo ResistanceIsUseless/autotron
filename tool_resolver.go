@@ -159,6 +159,12 @@ func resolveTool(ctx context.Context, tool string) string {
 	return tool
 }
 
+// ResolveTool exposes the runtime's PATH conflict handling to diagnostic
+// commands without duplicating its ProjectDiscovery-specific checks.
+func ResolveTool(ctx context.Context, tool string) string {
+	return resolveTool(ctx, tool)
+}
+
 // probeIsPD returns true if running `<binary> -version` exits 0 AND
 // the combined output matches any pdSignatures entry. Both stdout and
 // stderr are inspected because PD tools emit the version banner via
