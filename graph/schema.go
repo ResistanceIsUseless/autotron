@@ -163,6 +163,10 @@ func Constraints() []string {
 		`CREATE CONSTRAINT cert_sha IF NOT EXISTS FOR (n:Certificate) REQUIRE n.sha256 IS UNIQUE`,
 		`CREATE CONSTRAINT url_unique IF NOT EXISTS FOR (n:URL) REQUIRE n.url IS UNIQUE`,
 		`CREATE CONSTRAINT tech_id_key IF NOT EXISTS FOR (n:Technology) REQUIRE n.tech_id IS UNIQUE`,
+		`MATCH (n:JSFile)
+		 WHERE n.url IS NOT NULL
+		 SET n.jsfile_id = replace(replace(n.url, '%', '%25'), '|', '%7C') + '|' +
+		   replace(replace(CASE WHEN coalesce(n.sha256, '') = '' THEN 'unknown' ELSE n.sha256 END, '%', '%25'), '|', '%7C')`,
 		`CREATE CONSTRAINT jsfile_id_key IF NOT EXISTS FOR (n:JSFile) REQUIRE n.jsfile_id IS UNIQUE`,
 		`CREATE CONSTRAINT endpoint_id_key IF NOT EXISTS FOR (n:Endpoint) REQUIRE n.endpoint_id IS UNIQUE`,
 		`CREATE CONSTRAINT form_id_key IF NOT EXISTS FOR (n:Form) REQUIRE n.form_id IS UNIQUE`,

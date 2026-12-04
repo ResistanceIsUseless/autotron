@@ -1,0 +1,3 @@
+[submodule "jsRecon"]
+	path = jsRecon
+	url = https://github.com/ResistanceIsUseless/jsRecon.git

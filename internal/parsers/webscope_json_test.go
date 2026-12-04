@@ -66,11 +66,13 @@ func TestWebscopeJSONParser(t *testing.T) {
 func TestWebscopeJSONParserEmpty(t *testing.T) {
 	p := &webscopeJSONParser{}
 	trigger := graph.Node{Type: graph.NodeURL, PrimaryKey: "https://example.com"}
-	result, err := p.Parse(context.Background(), trigger, strings.NewReader(""), strings.NewReader(""))
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(result.Nodes) != 0 || len(result.Findings) != 0 {
-		t.Errorf("expected empty result for empty input")
+	for _, input := range []string{"", `{"paths":[`} {
+		result, err := p.Parse(context.Background(), trigger, strings.NewReader(input), strings.NewReader(""))
+		if err != nil {
+			t.Fatalf("unexpected error for input %q: %v", input, err)
+		}
+		if len(result.Nodes) != 0 || len(result.Edges) != 0 || len(result.Findings) != 0 {
+			t.Errorf("expected empty result for invalid or empty input %q", input)
+		}
 	}
 }

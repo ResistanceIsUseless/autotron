@@ -1,0 +1,211 @@
+# technique-saml-recon — passive recon of a SAML IdP/SP endpoint.
+#
+# Why this exists: technique-saml.yaml is an *active* signature-wrap /
+# XXE / unsigned-assertion probe, and it requires (sso_url, acs_url)
+# inputs. The Tier-2 proposer almost never has acs_url because the
+# ACS lives on the SP side and recon only sees the IdP. Result:
+# technique-saml is unpickable, and a target like vm-shib-ea.campuscloud.io
+# gets reduced to "run nuclei against Jetty" because no other SAML
+# chain exists.
+#
+# This chain plugs that gap. It only needs `target` (any IdP/SP URL
+# in scope) and emits high-signal recon: SAML metadata, IdP
+# fingerprint, exposed admin/status endpoints, weak-crypto
+# indicators in metadata. The captures it produces feed the audit
+# log + chat transcript; if downstream wants to drive validate-*
+# from them (e.g. SHA-1 signing alg → high-severity finding), a
+# parser pass over the captured XML can be added later — see
+# parser registry note below.
+#
+# Persistence note: this chain uses tool: http with capture: regex
+# only — same posture as technique-saml.yaml. The capture_findings
+# blocks below convert weak-crypto and info-disclosure captures
+# into graph.Finding nodes via the capture_to_finding mechanism
+# (autotron/capture_finding.go). Pure-recon captures (entity_id,
+# status_uptime, sso_*_status) are intentionally NOT promoted to
+# findings — they are facts, not vulnerabilities. The downstream
+# validate-shibboleth chain feeds full nuclei-derived findings via
+# the nuclei_jsonl parser path.
+#
+# Inputs:
+#   target — any URL on the SAML host. The chain probes both IdP
+#            ("/idp/...") and SP ("/Shibboleth.sso/...") path
+#            conventions on the same authority — only one set will
+#            return content but the other 404s cheaply, so we don't
+#            need the proposer to know which side it's looking at.
+
+name: technique-saml-recon
+description: Recon a SAML IdP/SP — fetch metadata, fingerprint version, surface admin/status endpoints, flag weak-crypto config.
+scope_required: true
+active_required: false
+
+inputs:
+  target: "Any URL on the SAML IdP/SP host (e.g. https://idp.example.com/ or https://idp.example.com/idp/)"
+
+steps:
+  # ── IdP-side metadata (Shibboleth IdP convention) ────────────
+  # Returns the SAML 2.0 metadata XML when this is an IdP. Body
+  # carries entityID, IDPSSODescriptor, signing certificates,
+  # supported NameIDFormat, supported bindings (Redirect/POST/SOAP/
+  # ECP). Captures pull the high-signal config bits.
+  - id: idp-metadata
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.target }}/idp/shibboleth"
+    timeout: 30s
+    capture:
+      entity_id: "entityID=\"([^\"]+)\""
+      # Signing alg in metadata <ds:SignatureMethod Algorithm="..."/>.
+      # SHA-1 → weak. Captured for downstream finding emission.
+      sig_alg: "SignatureMethod[^>]*Algorithm=\"([^\"]+)\""
+      digest_alg: "DigestMethod[^>]*Algorithm=\"([^\"]+)\""
+      # WantAuthnRequestsSigned=false on an IdP means RPs can submit
+      # unsigned requests — relevant for downstream auth-flow tests.
+      want_signed: "WantAuthnRequestsSigned=\"(true|false)\""
+      # Bindings the IdP accepts — SOAP enables ECP profile, which
+      # is a separate attack surface (basic-auth-tunneled SAML).
+      has_soap: "SingleSignOnService[^>]*Binding=\"[^\"]*SOAP\""
+      has_ecp: "ProtocolBinding=\"[^\"]*ECP\""
+    capture_findings:
+      # SHA-1 / MD5 in either SignatureMethod or DigestMethod is the
+      # textbook SAML weak-crypto signal. CWE-327 (broken/risky crypto).
+      # High severity — exploitable against any RP that trusts this IdP.
+      sig_alg:
+        type: saml-weak-signing-algorithm
+        severity: high
+        confidence: firm
+        when_matches: "sha1|SHA1|md5|MD5"
+        title: "SAML IdP signs with weak algorithm: {{.Value}}"
+        cwe: [CWE-327]
+      digest_alg:
+        type: saml-weak-digest-algorithm
+        severity: high
+        confidence: firm
+        when_matches: "sha1|SHA1|md5|MD5"
+        title: "SAML IdP digests with weak algorithm: {{.Value}}"
+        cwe: [CWE-327]
+      # ECP binding exposed = basic-auth-tunneled SAML profile is
+      # available. Low-severity informational by itself but a
+      # required precursor for ECP-credential-relay attacks.
+      has_ecp:
+        type: saml-ecp-binding-exposed
+        severity: low
+        confidence: firm
+        title: "SAML IdP exposes ECP binding (basic-auth SAML profile)"
+
+  # ── SP-side metadata (Shibboleth SP convention) ──────────────
+  # If target is the SP rather than the IdP, this is the path that
+  # returns. Most engagements look at IdPs, but the chain is
+  # symmetrical so we don't drop SP targets.
+  - id: sp-metadata
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.target }}/Shibboleth.sso/Metadata"
+    timeout: 30s
+    capture:
+      sp_entity_id: "entityID=\"([^\"]+)\""
+      sp_acs: "AssertionConsumerService[^>]*Location=\"([^\"]+)\""
+
+  # ── Generic SAML 2.0 metadata path ───────────────────────────
+  # Some deployments expose metadata at /idp/profile/Metadata/SAML
+  # rather than /idp/shibboleth (or in addition to it). Cheap
+  # second probe — avoids the proposer having to guess.
+  - id: profile-metadata
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.target }}/idp/profile/Metadata/SAML"
+    timeout: 30s
+    capture:
+      profile_entity_id: "entityID=\"([^\"]+)\""
+
+  # ── Version banner via deliberate 404 ────────────────────────
+  # Shibboleth IdP renders a branded error page on unknown paths
+  # whose footer typically includes the IdP version
+  # ("Shibboleth IdP 4.3.1"). Jetty's default error page also
+  # leaks the Jetty version. Both feed CVE matching downstream.
+  - id: version-banner
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.target }}/__autotron_version_probe__"
+    timeout: 30s
+    capture:
+      idp_version: "Shibboleth IdP[ /v]*([0-9][0-9.]+)"
+      jetty_version: "Jetty\\(([0-9][0-9.]+(?:\\.[A-Za-z0-9_-]+)?)\\)"
+      tomcat_version: "Apache Tomcat/([0-9][0-9.]+)"
+    capture_findings:
+      # Version disclosure is info-severity on its own but it's the
+      # signal Tier-3 needs to pivot into validate-version-cve.
+      # Confidence firm: error-page footers are reliable.
+      idp_version:
+        type: tech-version-disclosure
+        severity: info
+        confidence: firm
+        title: "Shibboleth IdP version disclosed: {{.Value}}"
+      jetty_version:
+        type: tech-version-disclosure
+        severity: info
+        confidence: firm
+        title: "Jetty version disclosed: {{.Value}}"
+      tomcat_version:
+        type: tech-version-disclosure
+        severity: info
+        confidence: firm
+        title: "Apache Tomcat version disclosed: {{.Value}}"
+
+  # ── Status endpoint (often unauth) ───────────────────────────
+  # /idp/status renders JVM/uptime/throughput info and ALSO the IdP
+  # version cleanly (no error-page parsing needed). Frequently
+  # left LAN-restricted but worth probing — when reachable, it's a
+  # medium-severity info-disclosure finding.
+  - id: status-endpoint
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.target }}/idp/status"
+    timeout: 30s
+    capture:
+      status_reachable: "^HTTP/[0-9.]+ (200)"
+      status_version: "version: ([0-9][0-9.]+)"
+      status_uptime: "uptime: ([0-9hms ]+)"
+    capture_findings:
+      # /idp/status reachable from the internet is a textbook
+      # information-disclosure (CWE-200) — exposes JVM, throughput,
+      # uptime, version. Medium severity per OWASP guidance.
+      status_reachable:
+        type: saml-idp-status-exposed
+        severity: medium
+        confidence: confirmed
+        title: "Shibboleth IdP /idp/status endpoint exposed unauthenticated"
+        cwe: [CWE-200]
+      status_version:
+        type: tech-version-disclosure
+        severity: info
+        confidence: confirmed
+        title: "Shibboleth IdP version disclosed via /idp/status: {{.Value}}"
+
+  # ── Common SSO endpoints (existence probe only) ──────────────
+  # We don't POST anything here — that's technique-saml's job and
+  # it requires scope confirmation. We just confirm the endpoints
+  # are reachable so the proposer can downstream-pick technique-saml
+  # with a real acs_url derived from sp-metadata above.
+  - id: sso-redirect
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.target }}/idp/profile/SAML2/Redirect/SSO"
+    timeout: 30s
+    capture:
+      sso_redirect_status: "^HTTP/[0-9.]+ ([0-9]+)"
+
+  - id: sso-post
+    tool: http
+    args:
+      - "GET"
+      - "{{ .Inputs.target }}/idp/profile/SAML2/POST/SSO"
+    timeout: 30s
+    capture:
+      sso_post_status: "^HTTP/[0-9.]+ ([0-9]+)"

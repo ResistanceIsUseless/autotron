@@ -1,0 +1,60 @@
+# validate-subdomain-takeover — check a single subdomain for dangling
+# CNAME / vendor-takeover via nuclei's `takeover` template tag.
+#
+# Tier-2 invocation pattern: when subfinder/recon-and-scan persists
+# Subdomain nodes, the proposer sees them in Signals.Hosts. For each
+# subdomain that smells like a likely abandoned third-party service
+# (heroku/azure/github-pages/zendesk/fastly CNAMEs, or 404 responses
+# from a 3rd-party platform fingerprint), the LLM can fan this chain
+# out one-target-at-a-time. nuclei's takeover templates encode the
+# CNAME-pointer + body-fingerprint pair-check internally — we don't
+# need a pre-filter step.
+#
+# Why one-target-per-call (not list mode): keeps the chain shape
+# consistent with other validate-* chains, lets Tier-2 budget
+# (maxFollowups=3 per session) be spent on the highest-value
+# candidates, and scopes findings to a single Subdomain node for
+# clean graph attribution. A future recon-takeover-sweep chain can
+# fan over all Subdomain nodes via `-l` if we add merge-step
+# support.
+#
+# Severity scope: high,critical only. nuclei's takeover catalog has
+# a long tail of "informational" entries that just identify a vendor
+# fingerprint without confirming exploitability — we filter those
+# out so the proposer doesn't waste downstream Tier-3 budget on
+# them.
+#
+# Active scanning: nuclei takeover templates send a small number of
+# HTTP probes to the target subdomain to verify the takeover-able
+# response body. active_required: true keeps this gated behind
+# pentest mode + scope.
+
+name: validate-subdomain-takeover
+description: "Active scan: nuclei takeover templates against a single subdomain (dangling CNAME / vendor takeover)."
+scope_required: true
+active_required: true
+
+inputs:
+  target: "Subdomain to test (e.g. abandoned.example.com)"
+
+steps:
+  - id: nuclei-takeover
+    tool: nuclei
+    args:
+      - "-u"
+      - "{{ .Inputs.target }}"
+      - "-tags"
+      - "takeover"
+      - "-severity"
+      - "high,critical"
+      - "-silent"
+      - "-jsonl"
+      - "-rate-limit"
+      - "100"
+      - "-c"
+      - "20"
+      - "-timeout"
+      - "10"
+    parser: nuclei_jsonl
+    active: true
+    timeout: "300s"

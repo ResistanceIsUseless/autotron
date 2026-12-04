@@ -7,8 +7,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/resistanceisuseless/autotron/internal/config"
 	"github.com/resistanceisuseless/autotron/graph"
+	"github.com/resistanceisuseless/autotron/internal/config"
 )
 
 // scheduler is the continuous dispatcher. Instead of fixed iterations it runs
@@ -148,11 +148,25 @@ func (s *scheduler) pollAndDispatch(ctx context.Context, enricher config.Enriche
 		node := work.Node
 
 		if !s.engine.scope.ShouldEnrich(node) {
-			log.Debug("skipping out-of-scope trigger node", "node", node.PrimaryKey, "type", node.Type)
-			if err := s.engine.graphClient.MarkEnriched(ctx, node.Type, node.PrimaryKey, enricher.Name); err != nil {
-				log.Warn("failed to mark skipped trigger enriched", "node", node.PrimaryKey, "error", err)
+			host, hasHost := hostFromNode(node)
+			marked := false
+			if hasHost {
+				var err error
+				marked, err = s.engine.graphClient.MarkInScopeViaCNAME(ctx, node.Type, node.PrimaryKey, host)
+				if err != nil {
+					log.Error("CNAME scope validation failed", "node", node.PrimaryKey, "host", host, "error", err)
+					continue
+				}
 			}
-			continue
+			if !marked {
+				log.Debug("skipping out-of-scope trigger node", "node", node.PrimaryKey, "type", node.Type)
+				if err := s.engine.graphClient.MarkEnriched(ctx, node.Type, node.PrimaryKey, enricher.Name); err != nil {
+					log.Warn("failed to mark skipped trigger enriched", "node", node.PrimaryKey, "error", err)
+				}
+				continue
+			}
+			node.Props["in_scope"] = true
+			log.Debug("allowing asset through verified CNAME ancestry", "node", node.PrimaryKey, "host", host)
 		}
 
 		depth := nodeDiscoveryDepth(node)

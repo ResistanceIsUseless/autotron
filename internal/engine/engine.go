@@ -8,12 +8,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ResistanceIsUseless/zoidberg/pkg/audit"
 	"github.com/google/uuid"
-	"github.com/resistanceisuseless/autotron/internal/config"
 	"github.com/resistanceisuseless/autotron/graph"
+	"github.com/resistanceisuseless/autotron/internal/config"
 	"github.com/resistanceisuseless/autotron/internal/parsers"
 	"github.com/resistanceisuseless/autotron/internal/runner"
-	"github.com/ResistanceIsUseless/zoidberg/pkg/audit"
 )
 
 // Engine is the core dispatcher. It queries Neo4j for pending nodes, dispatches
@@ -244,15 +244,20 @@ func (e *Engine) dispatchJobWithProduced(ctx context.Context, enricher config.En
 				"outcome", outcome,
 				"duration", time.Since(start),
 			)
+			if recordErr := e.recordTerminalOutcome(ctx, node, enricher, outcome, err); recordErr != nil {
+				return nil, fmt.Errorf("run tool transient: %w; record terminal outcome: %v", err, recordErr)
+			}
 			return nil, fmt.Errorf("run tool transient: %w", err)
 		}
 
-		log.Error("fatal runner failure — marking enriched",
+		log.Error("fatal runner failure",
 			"error", err,
 			"outcome", outcome,
 			"duration", time.Since(start),
 		)
-		_ = e.graphClient.MarkEnriched(ctx, node.Type, node.PrimaryKey, enricher.Name)
+		if recordErr := e.recordTerminalOutcome(ctx, node, enricher, outcome, err); recordErr != nil {
+			return nil, fmt.Errorf("run tool: %w; record terminal outcome: %v", err, recordErr)
+		}
 		return nil, fmt.Errorf("run tool: %w", err)
 	}
 
@@ -273,7 +278,9 @@ func (e *Engine) dispatchJobWithProduced(ctx context.Context, enricher config.En
 			"outcome", outcome,
 			"duration", time.Since(start),
 		)
-		_ = e.graphClient.MarkEnriched(ctx, node.Type, node.PrimaryKey, enricher.Name)
+		if recordErr := e.recordTerminalOutcome(ctx, node, enricher, outcome, err); recordErr != nil {
+			return nil, fmt.Errorf("parse: %w; record terminal outcome: %v", err, recordErr)
+		}
 		return nil, fmt.Errorf("parse: %w", err)
 	}
 
@@ -286,7 +293,10 @@ func (e *Engine) dispatchJobWithProduced(ctx context.Context, enricher config.En
 	}
 	if !triggerInScope && node.Type == graph.NodeSubdomain {
 		if fqdn, _ := node.Props["fqdn"].(string); fqdn != "" {
-			if hasAncestor, err := e.graphClient.HasInScopeAncestor(ctx, fqdn); err == nil && hasAncestor {
+			hasAncestor, err := e.graphClient.HasInScopeAncestor(ctx, fqdn)
+			if err != nil {
+				log.Error("CNAME scope validation failed for trigger node", "fqdn", fqdn, "error", err)
+			} else if hasAncestor {
 				triggerInScope = true
 				log.Debug("trigger inherits scope via CNAME chain", "fqdn", fqdn)
 			}
@@ -294,6 +304,7 @@ func (e *Engine) dispatchJobWithProduced(ctx context.Context, enricher config.En
 	}
 
 	skippedByDepth := make(map[graph.NodeType]map[string]bool)
+	persistedNodes := make(map[graph.NodeType]map[string]bool)
 
 	for _, n := range parseResult.Nodes {
 		depth := resolveChildDepth(node, n)
@@ -330,6 +341,9 @@ func (e *Engine) dispatchJobWithProduced(ctx context.Context, enricher config.En
 		}
 
 		inScope := e.scope.IsInScopeWithParent(n, triggerInScope)
+		if n.Type == graph.NodeSubdomain && inScope {
+			n.Props["scope_origin"] = "direct"
+		}
 		n.Props["in_scope"] = inScope
 
 		if _, err := e.graphClient.UpsertNode(ctx, n); err != nil {
@@ -337,24 +351,23 @@ func (e *Engine) dispatchJobWithProduced(ctx context.Context, enricher config.En
 			continue
 		}
 		produced[n.Type] = true
-		e.metrics.AddNode(n.Type, n.PrimaryKey, inScope)
-
+		if persistedNodes[n.Type] == nil {
+			persistedNodes[n.Type] = make(map[string]bool)
+		}
+		persistedNodes[n.Type][n.PrimaryKey] = true
 		if !inScope {
-			if err := e.graphClient.UpsertFinding(ctx, graph.Finding{
-				ID:         fmt.Sprintf("oos-%s-%s", n.Type, n.PrimaryKey),
-				Type:       "out-of-scope-asset",
-				Title:      fmt.Sprintf("Out-of-scope %s: %s", n.Type, n.PrimaryKey),
-				Severity:   "info",
-				Confidence: "confirmed",
-				Tool:       enricher.Name,
-				FirstSeen:  time.Now().UTC(),
-				LastSeen:   time.Now().UTC(),
-			}, n.Type, n.PrimaryKey); err == nil {
-				e.metrics.AddFinding(fmt.Sprintf("oos-%s-%s", n.Type, n.PrimaryKey), "info")
+			if host, ok := hostFromNode(n); ok {
+				marked, err := e.graphClient.MarkInScopeViaCNAME(ctx, n.Type, n.PrimaryKey, host)
+				if err != nil {
+					log.Error("CNAME scope validation failed for discovered node", "node_type", n.Type, "key", n.PrimaryKey, "host", host, "error", err)
+				} else if marked {
+					n.Props["in_scope"] = true
+				}
 			}
 		}
 	}
 
+	persistedCNAMEs := make(map[string]bool)
 	for _, edge := range parseResult.Edges {
 		if skippedByDepth[edge.FromType] != nil && skippedByDepth[edge.FromType][edge.FromKey] {
 			continue
@@ -364,6 +377,52 @@ func (e *Engine) dispatchJobWithProduced(ctx context.Context, enricher config.En
 		}
 		if err := e.graphClient.UpsertEdge(ctx, edge); err != nil {
 			log.Error("upsert edge failed", "edge_type", edge.Type, "error", err)
+			continue
+		}
+		if edge.Type == graph.RelCNAME && edge.ToType == graph.NodeSubdomain {
+			persistedCNAMEs[edge.ToKey] = true
+		}
+	}
+
+	for fqdn := range persistedCNAMEs {
+		marked, err := e.graphClient.MarkInScopeViaCNAME(ctx, graph.NodeSubdomain, fqdn, fqdn)
+		if err != nil {
+			log.Error("CNAME ancestry lookup failed", "fqdn", fqdn, "error", err)
+			continue
+		}
+		if !marked {
+			continue
+		}
+		for i := range parseResult.Nodes {
+			if parseResult.Nodes[i].Type == graph.NodeSubdomain && parseResult.Nodes[i].PrimaryKey == fqdn {
+				parseResult.Nodes[i].Props["in_scope"] = true
+			}
+		}
+	}
+
+	for _, n := range parseResult.Nodes {
+		if persistedNodes[n.Type] == nil || !persistedNodes[n.Type][n.PrimaryKey] {
+			continue
+		}
+		inScope, _ := n.Props["in_scope"].(bool)
+		e.metrics.AddNode(n.Type, n.PrimaryKey, inScope)
+		if inScope {
+			continue
+		}
+		findingID := fmt.Sprintf("oos-%s-%s", n.Type, n.PrimaryKey)
+		if err := e.graphClient.UpsertFinding(ctx, graph.Finding{
+			ID:         findingID,
+			Type:       "out-of-scope-asset",
+			Title:      fmt.Sprintf("Out-of-scope %s: %s", n.Type, n.PrimaryKey),
+			Severity:   "info",
+			Confidence: "confirmed",
+			Tool:       enricher.Name,
+			FirstSeen:  time.Now().UTC(),
+			LastSeen:   time.Now().UTC(),
+		}, n.Type, n.PrimaryKey); err != nil {
+			log.Warn("failed to persist out-of-scope asset finding", "node_type", n.Type, "key", n.PrimaryKey, "error", err)
+		} else {
+			e.metrics.AddFinding(findingID, "info")
 		}
 	}
 
@@ -406,6 +465,38 @@ func (e *Engine) dispatchJobWithProduced(ctx context.Context, enricher config.En
 	}
 
 	return produced, nil
+}
+
+func (e *Engine) recordTerminalOutcome(
+	ctx context.Context,
+	node graph.Node,
+	enricher config.EnricherDef,
+	outcome jobOutcome,
+	cause error,
+) error {
+	findingID := "job-outcome-" + hashKey(fmt.Sprintf("%s|%s|%s|%s", node.Type, node.PrimaryKey, enricher.Name, outcome))
+	if err := e.graphClient.UpsertFinding(ctx, graph.Finding{
+		ID:         findingID,
+		Type:       "enricher-job-outcome",
+		Title:      fmt.Sprintf("%s finished with %s: %s", enricher.Name, outcome, node.PrimaryKey),
+		Severity:   "info",
+		Confidence: "confirmed",
+		Tool:       enricher.Name,
+		Evidence: map[string]any{
+			"node_type": node.Type,
+			"node_key":  node.PrimaryKey,
+			"outcome":   outcome,
+			"error":     cause.Error(),
+		},
+		FirstSeen: time.Now().UTC(),
+		LastSeen:  time.Now().UTC(),
+	}, node.Type, node.PrimaryKey); err != nil {
+		return fmt.Errorf("persist %s outcome: %w", outcome, err)
+	}
+	if err := e.graphClient.MarkEnriched(ctx, node.Type, node.PrimaryKey, enricher.Name); err != nil {
+		return fmt.Errorf("mark terminal %s outcome: %w", outcome, err)
+	}
+	return nil
 }
 
 func edgePropsKey(edgeProps map[string]any) string {

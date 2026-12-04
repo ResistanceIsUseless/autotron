@@ -1,0 +1,38 @@
+# validate-aspnet — scope a nuclei pass to ASP.NET/.NET templates
+# against a single host. See validate-version-cve.yaml for shape.
+# Tags include `dotnet` because some templates use that instead of
+# `aspnet`.
+
+name: validate-aspnet
+description: Run nuclei scoped to ASP.NET/.NET templates against a single host.
+scope_required: true
+active_required: true
+
+inputs:
+  target: "Target URL or host running ASP.NET (e.g. https://host.example.com)"
+  version: "Detected ASP.NET/.NET version (informational — captured in audit log)"
+
+steps:
+  - id: nuclei-aspnet
+    tool: nuclei
+    args:
+      - "-u"
+      - "{{ .Inputs.target }}"
+      - "-tags"
+      - "aspnet,dotnet"
+      - "-silent"
+      - "-severity"
+      - "low,medium,high,critical"
+      - "-jsonl"
+      - "-stats"
+      - "-stats-interval"
+      - "30"
+      - "-rate-limit"
+      - "150"
+      - "-c"
+      - "25"
+      - "-timeout"
+      - "10"
+    parser: nuclei_jsonl
+    active: true
+    timeout: "600s"

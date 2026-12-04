@@ -502,6 +502,173 @@ ORDER BY
 	return out, nil
 }
 
+// FindingsByDomain returns findings linked to any service (and its
+// URLs) whose fqdn equals `domain` or ends with `.domain`. The dot
+// boundary prevents `notcbord.com` from matching when the caller asks
+// for `cbord.com`. Result is severity-then-recency ordered like
+// FindingsByFQDN, capped by `limit` (caller-side scope guard so a
+// noisy engagement can't flood chat output).
+//
+// This complements FindingsByFQDN: FQDN does exact-host lookup (used
+// when the caller knows the precise asset); Domain does engagement-
+// suffix lookup (used when the caller has the root target and wants
+// every subdomain rolled up). Both share the HostFinding shape.
+func (c *Client) FindingsByDomain(ctx context.Context, domain string, limit int) ([]HostFinding, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	session := c.driver.NewSession(ctx, neo4j.SessionConfig{AccessMode: neo4j.AccessModeRead})
+	defer session.Close(ctx)
+
+	dotSuffix := "." + domain
+
+	query := `
+MATCH (s:Service)
+WHERE s.fqdn = $domain OR s.fqdn ENDS WITH $dotSuffix
+OPTIONAL MATCH (s)-[:HAS_FINDING]->(f1:Finding)
+WITH s, collect({f: f1, ptype: 'Service', pkey: coalesce(s.fqdn_port, s.fqdn, '')}) AS svc_findings
+OPTIONAL MATCH (s)-[:EXPOSES]->(u:URL)-[:HAS_FINDING]->(f2:Finding)
+WITH svc_findings + collect({f: f2, ptype: 'URL', pkey: coalesce(u.url, '')}) AS all_findings
+UNWIND all_findings AS item
+WITH item.f AS f, item.ptype AS ptype, item.pkey AS pkey
+WHERE f IS NOT NULL
+RETURN DISTINCT
+  coalesce(f.id, f.finding_id, '') AS finding_id,
+  coalesce(f.title, '') AS title,
+  coalesce(f.type, '') AS type,
+  coalesce(f.severity, 'info') AS severity,
+  coalesce(f.confidence, '') AS confidence,
+  coalesce(f.tool, '') AS tool,
+  coalesce(f.evidence, '') AS evidence,
+  coalesce(f.first_seen, '') AS first_seen,
+  coalesce(f.last_seen, '') AS last_seen,
+  ptype AS parent_type,
+  pkey AS parent_key
+ORDER BY
+  CASE coalesce(f.severity, 'info')
+    WHEN 'critical' THEN 5 WHEN 'high' THEN 4 WHEN 'medium' THEN 3 WHEN 'low' THEN 2 ELSE 1
+  END DESC,
+  f.last_seen DESC
+LIMIT $limit`
+
+	result, err := session.Run(ctx, query, map[string]any{
+		"domain":    domain,
+		"dotSuffix": dotSuffix,
+		"limit":     int64(limit),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("query findings by domain: %w", err)
+	}
+
+	var out []HostFinding
+	for result.Next(ctx) {
+		rec := result.Record()
+		out = append(out, HostFinding{
+			FindingID:  fmt.Sprintf("%v", recordValue(rec, "finding_id")),
+			Title:      fmt.Sprintf("%v", recordValue(rec, "title")),
+			Type:       fmt.Sprintf("%v", recordValue(rec, "type")),
+			Severity:   fmt.Sprintf("%v", recordValue(rec, "severity")),
+			Confidence: fmt.Sprintf("%v", recordValue(rec, "confidence")),
+			Tool:       fmt.Sprintf("%v", recordValue(rec, "tool")),
+			Evidence:   fmt.Sprintf("%v", recordValue(rec, "evidence")),
+			FirstSeen:  fmt.Sprintf("%v", recordValue(rec, "first_seen")),
+			LastSeen:   fmt.Sprintf("%v", recordValue(rec, "last_seen")),
+			ParentType: fmt.Sprintf("%v", recordValue(rec, "parent_type")),
+			ParentKey:  fmt.Sprintf("%v", recordValue(rec, "parent_key")),
+		})
+	}
+	if err := result.Err(); err != nil {
+		return nil, fmt.Errorf("query findings by domain: %w", err)
+	}
+	return out, nil
+}
+
+// TechnologyView represents a Technology node with the URLs/hosts
+// it runs on, scoped to a target domain. Tier-2 chain proposers
+// (zoidberg's dispatcher) use these as CVE-matching signals — knowing
+// "Jenkins 2.541.2 runs on jenkins-qa.cbhzdev.com" is exactly the
+// pivot a CVE-lookup proposer needs to choose technique-* chains.
+type TechnologyView struct {
+	Name    string   `json:"name"`    // e.g. "Jenkins:2.541.2" — http_probe's tech_id encoded form
+	Version string   `json:"version"` // separate version when the parser split them; often empty
+	Hosts   []string `json:"hosts"`   // FQDNs of URLs running this technology
+	URLs    []string `json:"urls"`    // sample URL nodes for prompt anchoring (capped server-side)
+}
+
+// TechnologiesByDomain returns the Technology nodes reachable from
+// any URL whose host equals `domain` or ends with `.domain`. Dot-
+// boundary match prevents lookalike-domain leakage (notcbord.com
+// vs cbord.com), mirroring FindingsByDomain.
+//
+// The query traverses URL --[:RUNS]--> Technology, the relationship
+// the http_probe parser writes when httpx -tech-detect surfaces a
+// technology on a URL. Tech nodes without an inbound RUNS from a
+// target URL are excluded — Technology is a hub label (many URLs
+// can run the same tech) and we don't want to bleed in techs from
+// unrelated engagements just because the apex domain matches.
+//
+// `limit` caps both the number of techs returned and the per-tech
+// URL sample (capped at 5 server-side so the prompt payload stays
+// bounded for the LLM proposer).
+func (c *Client) TechnologiesByDomain(ctx context.Context, domain string, limit int) ([]TechnologyView, error) {
+	if limit <= 0 {
+		limit = 25
+	}
+	session := c.driver.NewSession(ctx, neo4j.SessionConfig{AccessMode: neo4j.AccessModeRead})
+	defer session.Close(ctx)
+
+	dotSuffix := "." + domain
+
+	query := `
+MATCH (u:URL)-[:RUNS]->(t:Technology)
+WHERE u.host = $domain OR u.host ENDS WITH $dotSuffix
+WITH t, collect(DISTINCT u.host) AS hosts, collect(DISTINCT u.url)[..5] AS urls
+RETURN
+  coalesce(t.name, t.tech_id, '') AS name,
+  coalesce(t.version, '') AS version,
+  hosts,
+  urls
+ORDER BY size(hosts) DESC, name ASC
+LIMIT $limit`
+
+	result, err := session.Run(ctx, query, map[string]any{
+		"domain":    domain,
+		"dotSuffix": dotSuffix,
+		"limit":     int64(limit),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("query technologies by domain: %w", err)
+	}
+
+	var out []TechnologyView
+	for result.Next(ctx) {
+		rec := result.Record()
+		tv := TechnologyView{
+			Name:    fmt.Sprintf("%v", recordValue(rec, "name")),
+			Version: fmt.Sprintf("%v", recordValue(rec, "version")),
+		}
+		if hs, ok := rec.Get("hosts"); ok {
+			if arr, ok := hs.([]any); ok {
+				for _, h := range arr {
+					tv.Hosts = append(tv.Hosts, fmt.Sprintf("%v", h))
+				}
+			}
+		}
+		if us, ok := rec.Get("urls"); ok {
+			if arr, ok := us.([]any); ok {
+				for _, u := range arr {
+					tv.URLs = append(tv.URLs, fmt.Sprintf("%v", u))
+				}
+			}
+		}
+		out = append(out, tv)
+	}
+	if err := result.Err(); err != nil {
+		return nil, fmt.Errorf("query technologies by domain: %w", err)
+	}
+	return out, nil
+}
+
 // RecentActivity represents a recent graph event for the activity feed.
 type RecentActivity struct {
 	Type      string `json:"type"`

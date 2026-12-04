@@ -1,0 +1,40 @@
+# recon-urlfinder — passive URL discovery via archive sources.
+#
+# Pulls historical URLs for a target domain from passive sources
+# (Wayback Machine, CommonCrawl, AlienVault OTX, etc.) without
+# touching the target. Complements recon-and-scan's active crawl
+# (katana) by surfacing URLs that may no longer be linked from the
+# live site but still serve content — old admin paths, deprecated
+# API endpoints, leaked debug pages, staging URLs that survived a
+# config rollback, etc.
+#
+# Why not fold this into recon-and-scan: urlfinder hits external
+# archive APIs (rate-limited, occasionally slow), and the URLs it
+# returns aren't pre-filtered for liveness. Wiring them straight
+# into nuclei would tank the scan budget on dead URLs. Instead we
+# persist them as URL nodes in the graph so Tier-2's LLM proposer
+# can see them in `Signals.URLs` and decide which (if any) to fan
+# out scans against based on path heuristics (/admin, /debug,
+# /actuator, .git, etc.).
+#
+# Default scope (-fs rdn) follows urlfinder's "registered domain"
+# behavior — URLs from subdomains of {{target}} are included. No
+# `-all` flag (that turns on slow/flaky sources); the default
+# source set is the right tradeoff for chat-mode latency.
+#
+# Passive only — no active_required: true.
+
+name: recon-urlfinder
+description: "Passive URL discovery: urlfinder against the target domain (Wayback, CommonCrawl, OTX, etc.)"
+scope_required: true
+active_required: false
+
+steps:
+  - id: urlfinder
+    tool: urlfinder
+    args:
+      - "-d"
+      - "{{target}}"
+      - "-silent"
+    parser: url_list
+    timeout: "300s"

@@ -1,15 +1,52 @@
 # recon-and-scan — end-to-end pipeline: passive recon followed by active scanning.
-# Discovers subdomains, probes HTTP services, then runs nuclei against live hosts.
-# Requires active scanning permission.
+# Discovers subdomains, probes HTTP services on common + alt ports,
+# crawls live URLs for hidden endpoints, then runs nuclei in two
+# parallel passes (tech-aware via wappalyzer + tagged CVE/exposure
+# sweep) to maximize finding density on a thin-finding engagement.
 #
 # Each step references a registered parser (internal/parsers) so the
 # Runner can persist nodes/edges/findings to Neo4j when Runner.Graph
 # is configured. Parsers are mandatory now that chain output flows
 # into the graph — drop the `parser:` line if you want a step's
 # output dropped on the floor.
+#
+# Pipeline shape (DAG):
+#
+#   subfinder
+#      ├─► httpx          (bare URL list, alt ports)   ─┐
+#      └─► httpx_enrich   (JSON+tech, alt ports)        ├─► katana ─┬─► nuclei_as       (-as, tech-aware via wappalyzer)
+#                                                       │           └─► nuclei_tagged   (-tags cve,exposure,misconfig)
+#                                                       │
+#                                                       └─► (graph: Service, Technology nodes)
+#
+# Why two parallel nuclei passes:
+#   -as scopes to wappalyzer-detected tech (high precision, narrow
+#     template count) — catches CVEs matching the actual stack
+#   -tags cve,exposure,misconfig casts a wider net (low precision,
+#     hits things wappalyzer didn't tag, e.g. backup files, debug
+#     handlers, auth-config disclosure)
+#   Combined coverage > either alone. Parser dedups on URL+template
+#   so overlap doesn't double-persist.
+#
+# Severity floor lowered to `low` so misconfig findings
+# (missing-HSTS, exposed-version-header, debug-handler-on, etc.)
+# show up — these were the kinds of findings the operator's earlier
+# cbhzdev.com run produced, and the previous `medium+` floor
+# silently dropped most of them.
+#
+# Katana history: the chain temporarily routed nuclei directly off
+# httpx (skipping katana) when the operator's M1 build of katana
+# was SIGSEGV-ing in go-m1cpu CGO init — same class of bug that
+# briefly broke naabu. Both tools have since been rebuilt locally
+# (`go install github.com/projectdiscovery/katana/cmd/katana@latest`)
+# and katana is back in the pipeline. The runner now also rejects
+# any step whose upstream produced zero bytes, so a future regression
+# can't silently zero out downstream scans the way the cbord.com run
+# did — the dispatcher will see an explicit upstream-empty error
+# instead.
 
 name: recon-and-scan
-description: "Full pipeline: subdomain discovery → HTTP probe → nuclei scan"
+description: "Full pipeline: subdomain discovery → HTTP probe (multi-port) → katana crawl → parallel nuclei (tech-aware + tagged)"
 scope_required: true
 active_required: true
 
@@ -20,42 +57,108 @@ steps:
     parser: hostname_list
     timeout: "300s"
 
-  - id: httpx
-    # IMPORTANT: keep httpx output to bare URLs (one per line) because
-    # nuclei reads this step's stdout from stdin and chokes on
-    # decorated lines like `https://host [200] [title]` — it tries to
-    # parse the bracketed extras as part of the URL and emits one
-    # error per target, which on a real domain produces thousands of
-    # spurious errors and burns the nuclei step's timeout to no value.
-    #
-    # Trade-off: the http_probe parser only sees URLs (no Service/
-    # Technology/TLS enrichment) since we're not passing -json or
-    # -tech-detect. If you need full graph enrichment from httpx,
-    # split into two httpx steps (one -json for the parser, one bare
-    # for nuclei input) or teach the runner to pipe the parser-
-    # extracted URL list between steps.
+  - id: httpx_enrich
     tool: httpx
-    args: ["-silent", "-no-color"]
-    parser: http_probe
-    input_from: subfinder
-    timeout: "300s"
-
-  - id: nuclei
-    # Defaults tuned for chat-mode runs:
-    #   -severity medium,high,critical drops `info`/`low` (templates
-    #     marked low are mostly tech detection noise; medium+ catches
-    #     real findings without flooding the graph with 6000+ matches)
-    #   -rate-limit 150 -c 25 caps RPS so we don't trip WAFs and so a
-    #     slow target doesn't starve template throughput
-    #   -timeout 10 sets per-template timeout so one hung host can't
-    #     stall the whole step toward the 600s budget
-    #   -stats-interval 30 throttles the JSON stats banner that was
-    #     filling 19 KB of stderr per run
-    tool: nuclei
     args:
       - "-silent"
+      - "-no-color"
+      - "-json"
+      - "-tech-detect"
+      - "-tls-grab"
+      - "-server"
+      - "-title"
+      - "-status-code"
+      - "-p"
+      - "80,443,8080,8443,8000,3000,5000,9000"
+    parser: http_probe
+    input_from: subfinder
+    parallel: true
+    timeout: "900s"
+
+  - id: httpx
+    tool: httpx
+    args:
+      - "-silent"
+      - "-no-color"
+      - "-p"
+      - "80,443,8080,8443,8000,3000,5000,9000"
+    parser: http_probe
+    input_from: subfinder
+    parallel: true
+    timeout: "900s"
+
+  - id: katana
+    # Endpoint discovery via crawling. Katana walks each live URL
+    # to depth 2, extracting links + JS-discovered routes, and
+    # emits the augmented URL set on stdout (one per line) for the
+    # nuclei steps to scan.
+    #
+    # Why crawl matters: nuclei's templates frequently target
+    # specific paths (/admin, /debug, /swagger.json, /actuator,
+    # /.env, /wp-login.php, etc.). Without crawling, nuclei
+    # probes only the root URL of each host — which on a SPA
+    # or framework app misses 90%+ of the real attack surface.
+    #
+    # Flags:
+    #   -silent       : suppress banner noise
+    #   -d 2          : depth-2 crawl (root → linked → sub-linked).
+    #                   Depth 3 produces too many URLs for a
+    #                   chat-mode budget; depth 1 misses too much.
+    #   -c 10         : 10 concurrent hosts (keeps total RPS modest)
+    #   -timeout 10   : per-request kill prevents hung hosts from
+    #                   parking the whole crawl
+    #   -jc           : JavaScript crawl — parse and follow URLs
+    #                   embedded in JS bundles. Critical for SPAs.
+    #   -ef           : exclude file extensions that produce noise
+    #                   without scan value (images, fonts, etc.)
+    #
+    # NO parser: katana's stdout is just URLs, fed straight to
+    # nuclei via input_from. We don't persist katana URLs to the
+    # graph because http_probe expects httpx JSON. Any
+    # vulnerable katana-discovered URL still ends up in the graph
+    # via nuclei findings.
+    #
+    # Wall-time budget: 480s (was 240s). cbord-class engagements
+    # (200+ live hosts after multi-port probing) need more time
+    # for depth-2+JS crawl; an under-budget run truncates the URL
+    # set nuclei scans. The runner kills cleanly at the limit so
+    # we won't hang past this.
+    tool: katana
+    args:
+      - "-silent"
+      - "-d"
+      - "2"
+      - "-c"
+      - "10"
+      - "-timeout"
+      - "10"
+      - "-jc"
+      - "-ef"
+      - "png,jpg,jpeg,gif,svg,woff,woff2,ttf,eot,ico,css"
+    input_from: httpx
+    timeout: "480s"
+
+  - id: nuclei_as
+    # Tech-aware nuclei pass: wappalyzer detects per-host tech,
+    # only fires matching templates. High precision, narrow scope.
+    # See companion `nuclei_tagged` step below — they run in
+    # parallel to combine targeted + broad coverage.
+    #
+    # input_from katana so we scan the crawled URL set (root +
+    # discovered endpoints), not just the root URLs from httpx.
+    # The runner's empty-input guard will surface a clear error
+    # if katana ever produces zero bytes — no more silent no-op
+    # cascades.
+    #
+    # Severity `low` included for misconfig findings (HSTS,
+    # server-header leaks, debug handlers). `info` excluded —
+    # httpx_enrich already captures tech-detection upstream.
+    tool: nuclei
+    args:
+      - "-as"
+      - "-silent"
       - "-severity"
-      - "medium,high,critical"
+      - "low,medium,high,critical"
       - "-jsonl"
       - "-stats"
       - "-stats-interval"
@@ -67,6 +170,49 @@ steps:
       - "-timeout"
       - "10"
     parser: nuclei_jsonl
-    input_from: httpx
+    input_from: katana
+    parallel: true
+    active: true
+    timeout: "600s"
+
+  - id: nuclei_tagged
+    # Broad-tag nuclei pass: explicit CVE/exposure/misconfig
+    # template tags catch findings the wappalyzer pass misses —
+    # backup files, exposed config, debug handlers, default
+    # credentials, version-disclosure CVEs that don't have a
+    # wappalyzer fingerprint.
+    #
+    # Runs in parallel with nuclei_as; both consume katana's
+    # crawled URL set. nuclei_jsonl parser dedups on
+    # (template_id, matched_at) so overlapping matches between
+    # the two passes don't double-write to the graph.
+    #
+    # Tags:
+    #   cve       — known-CVE templates (~3500 templates)
+    #   exposure  — exposed files/services (.git, backups, etc.)
+    #   misconfig — security headers, debug modes, default pages
+    #
+    # NOT included: intrusive (Tier-2 validate-* territory) and
+    # dast (needs separate fuzzing wiring).
+    tool: nuclei
+    args:
+      - "-silent"
+      - "-tags"
+      - "cve,exposure,misconfig"
+      - "-severity"
+      - "low,medium,high,critical"
+      - "-jsonl"
+      - "-stats"
+      - "-stats-interval"
+      - "30"
+      - "-rate-limit"
+      - "150"
+      - "-c"
+      - "25"
+      - "-timeout"
+      - "10"
+    parser: nuclei_jsonl
+    input_from: katana
+    parallel: true
     active: true
     timeout: "600s"

@@ -1,5 +1,5 @@
 # scan-nuclei — active vulnerability scanning chain.
-# Runs nuclei against a host list provided via stdin.
+# Runs nuclei against the chain target as a single-host scan.
 # Requires active scanning permission in scope.
 #
 # nuclei_jsonl parser requires `-jsonl` for structured findings;
@@ -8,13 +8,15 @@
 # chat runs — if invoked from a long-running scheduled scan you
 # can drop the rate limits and broaden severity.
 #
-# Important caller contract: nuclei reads targets from stdin (one
-# URL per line). If piping from httpx upstream, ensure httpx is
-# emitting bare URLs only (no -status-code / -title decorators)
-# or nuclei will error per-target trying to parse the brackets.
+# Target injection: we pass `-u {{target}}` so chat-mode and CLI
+# invocations like `scan-nuclei on example.com` work standalone.
+# Nuclei accepts bare hostnames and will probe both http:// and
+# https://. For a list-based pipeline (e.g. piping httpx output
+# in via stdin), see recon-and-scan.yaml which composes
+# subfinder → httpx → nuclei with `input_from:`.
 
 name: scan-nuclei
-description: "Active scan: nuclei vulnerability scanner against host list"
+description: "Active scan: nuclei vulnerability scanner against a single host"
 scope_required: true
 active_required: true
 
@@ -25,6 +27,8 @@ steps:
     # stats throttling).
     tool: nuclei
     args:
+      - "-u"
+      - "{{target}}"
       - "-silent"
       - "-severity"
       - "medium,high,critical"

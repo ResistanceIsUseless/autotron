@@ -1,0 +1,42 @@
+# validate-jenkins — scope a nuclei pass to Jenkins templates against
+# a single host. Use when http_probe detects Jetty/Jenkins on a host
+# and you want a focused CVE/misconfig sweep without re-running the
+# full recon-and-scan pipeline.
+#
+# See validate-version-cve.yaml for the generic shape; this chain
+# hardcodes -tags jenkins so the proposer doesn't have to remember
+# the tag mapping.
+
+name: validate-jenkins
+description: Run nuclei scoped to Jenkins templates against a single host.
+scope_required: true
+active_required: true
+
+inputs:
+  target: "Target URL or host running Jenkins (e.g. https://jenkins.example.com)"
+  version: "Detected Jenkins version (informational — captured in audit log)"
+
+steps:
+  - id: nuclei-jenkins
+    tool: nuclei
+    args:
+      - "-u"
+      - "{{ .Inputs.target }}"
+      - "-tags"
+      - "jenkins"
+      - "-silent"
+      - "-severity"
+      - "low,medium,high,critical"
+      - "-jsonl"
+      - "-stats"
+      - "-stats-interval"
+      - "30"
+      - "-rate-limit"
+      - "150"
+      - "-c"
+      - "25"
+      - "-timeout"
+      - "10"
+    parser: nuclei_jsonl
+    active: true
+    timeout: "600s"

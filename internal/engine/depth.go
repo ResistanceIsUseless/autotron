@@ -17,17 +17,22 @@ func nodeDiscoveryDepth(node graph.Node) int {
 }
 
 func resolveChildDepth(parent graph.Node, child graph.Node) int {
+	parentDepth := nodeDiscoveryDepth(parent)
+	minDepth := parentDepth + 1
+	if parent.Type == child.Type && parent.PrimaryKey == child.PrimaryKey {
+		minDepth = parentDepth
+	}
+
 	if v, ok := child.Props["discovery_depth"]; ok {
 		if d, ok := coerceInt(v); ok && d >= 0 {
-			return d
+			if d > minDepth {
+				return d
+			}
+			return minDepth
 		}
 	}
 
-	parentDepth := nodeDiscoveryDepth(parent)
-	if parent.Type == child.Type && parent.PrimaryKey == child.PrimaryKey {
-		return parentDepth
-	}
-	return parentDepth + 1
+	return minDepth
 }
 
 func exceedsDiscoveryDepth(depth int, maxDepth int) bool {

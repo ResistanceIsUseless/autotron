@@ -148,3 +148,26 @@ func TestHTTPAdvancedVulnJSONParser_CSRFBasic(t *testing.T) {
 		t.Fatalf("expected 1 finding, got %d", len(out.Findings))
 	}
 }
+
+func TestHTTPAdvancedVulnJSONParser_MalformedAndPartialJSONL(t *testing.T) {
+	p := &httpAdvancedVulnJSONParser{}
+	trigger := graph.Node{Type: graph.NodeURL, PrimaryKey: "https://app.example.com/profile"}
+	input := "{\"type\":\"truncated\"\n" +
+		"{\"type\":\"cache-policy-gap\",\"url\":\"https://app.example.com/profile\",\"signal\":\"missing header\"}\n"
+
+	out, err := p.Parse(context.Background(), trigger, strings.NewReader(input), strings.NewReader(""))
+	if err != nil {
+		t.Fatalf("partial JSONL should preserve valid records: %v", err)
+	}
+	if len(out.Findings) != 1 || out.Findings[0].Type != "cache-policy-gap" {
+		t.Fatalf("expected one finding from valid line, got %#v", out.Findings)
+	}
+
+	out, err = p.Parse(context.Background(), trigger, strings.NewReader("{\"type\":\"truncated\"\n"), strings.NewReader(""))
+	if err != nil {
+		t.Fatalf("malformed-only JSONL should not fail: %v", err)
+	}
+	if len(out.Findings) != 0 {
+		t.Fatalf("expected no findings from malformed-only JSONL, got %d", len(out.Findings))
+	}
+}
